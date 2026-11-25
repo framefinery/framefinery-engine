@@ -1,0 +1,4 @@
+# description=Public KITTI Raw rectified left color camera clips, first 33 frames at source resolution.
+name,width,height,frames,format,pattern,fps,lossless,codecs,path
+kitti_city_0005,1242,375,33,gbrp8,source_file,10,true,av2|vvc,${FFE_PUBLIC_VIDEO_ROOT}/dashcam/2011_09_26_drive_0005.rgb
+kitti_road_0016,1226,370,33,gbrp8,source_file,10,true,av2|vvc,${FFE_PUBLIC_VIDEO_ROOT}/dashcam/2011_09_30_drive_0016.rgb

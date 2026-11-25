@@ -158,3 +158,40 @@ for codec in av2 vvc; do
         VALIDATION_CLEANUP_RECON=1 || exit
 done
 ```
+
+### KITTI dashcam
+
+Download and extract the synchronized
+[KITTI Raw](https://www.cvlibs.net/datasets/kitti/raw_data.php) drives
+[`2011_09_26_drive_0005`](https://s3.eu-central-1.amazonaws.com/avg-kitti/raw_data/2011_09_26_drive_0005/2011_09_26_drive_0005_sync.zip)
+and
+[`2011_09_30_drive_0016`](https://s3.eu-central-1.amazonaws.com/avg-kitti/raw_data/2011_09_30_drive_0016/2011_09_30_drive_0016_sync.zip).
+Use the rectified left color camera PNGs from `image_02/data`. Convert the
+first 33 files to planar GBR at 10 fps without resizing.
+
+```sh
+KITTI_RAW_ROOT="$HOME/datasets/kitti"
+mkdir -p "$FFE_PUBLIC_VIDEO_ROOT/dashcam"
+for drive in 2011_09_26_drive_0005 2011_09_30_drive_0016; do
+    day=${drive%_drive_*}
+    ffmpeg -framerate 10 -start_number 0 \
+        -i "$KITTI_RAW_ROOT/$day/${drive}_sync/image_02/data/%010d.png" \
+        -frames:v 33 -pix_fmt gbrp -f rawvideo \
+        "$FFE_PUBLIC_VIDEO_ROOT/dashcam/$drive.rgb" || exit
+done
+```
+
+The validated raw files have these SHA-256 digests:
+
+```text
+19a78e737c2cae3c5e1a147ad174b8302aba0e44688be7468a721376d483b2ef  2011_09_26_drive_0005.rgb
+ad740894d98f1facfac615c02dbe2ce3bb082a808ca72783ff6e3423f9824086  2011_09_30_drive_0016.rgb
+```
+
+```sh
+for codec in av2 vvc; do
+    make validate-set VALIDATION_SET=public-dashcam CODEC="$codec" \
+        VALIDATION_DIRECT_SOURCE_FILES=1 VALIDATION_REFERENCE_MODE=required \
+        VALIDATION_CLEANUP_RECON=1 || exit
+done
+```
