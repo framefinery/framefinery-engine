@@ -124,3 +124,37 @@ Rows with dimensions that are not multiples of 8 may cover both AV2 and VVC when
 the visible geometry is legal for the input format. Both codecs pad internally
 to their current coded-canvas granularity and signal the visible crop to the
 reference decoder.
+
+## Public video supplements
+
+Set `FFE_PUBLIC_VIDEO_ROOT` to the directory where you keep the downloaded and
+generated media. The manifests select the first 33 frames at source resolution.
+
+```sh
+export FFE_PUBLIC_VIDEO_ROOT="$HOME/fixtures/framefinery-public-video"
+mkdir -p "$FFE_PUBLIC_VIDEO_ROOT/screen"
+```
+
+### AOM screen content
+
+Download the Spreadsheet and MissionControlClip3 Y4M files named in
+`public-screen-content.csv` from the
+[AOM ECF-6 archive](https://media.xiph.org/video/aomctc/ecf_test_set/ctc_v1/ecf-6/)
+into `$FFE_PUBLIC_VIDEO_ROOT/screen`. Use the archive files directly. They
+contain 130 frames and differ from the files identified by the MD5 values in
+[AOM CTC v8, Table 19](https://aomedia.org/docs/CWG-F384o_AV2_CTC_v8.pdf).
+
+The validated archive files have these SHA-256 digests:
+
+```text
+9c925e35745834c3311143efb89e7b4a924ee6f09504e1510f93a24a2bf7e891  Spreadsheet_SDR_1920x1080p30_yuv422p.y4m
+d538c0bef7331ccbb2d07b0037318f8f1653e633435fd7c657ba7ff35bf50c8b  MissionControlClip3_SDR_1920x1080p60_yuv444p.y4m
+```
+
+```sh
+for codec in av2 vvc; do
+    make validate-set VALIDATION_SET=public-screen-content CODEC="$codec" \
+        VALIDATION_DIRECT_SOURCE_FILES=1 VALIDATION_REFERENCE_MODE=required \
+        VALIDATION_CLEANUP_RECON=1 || exit
+done
+```

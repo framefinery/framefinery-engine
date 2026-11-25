@@ -1,0 +1,4 @@
+# description=Public AOM ECF-6 screen-content clips, first 33 frames at source resolution.
+name,width,height,frames,format,pattern,fps,lossless,codecs,path
+ecf6_spreadsheet,1920,1080,33,yuv422p8,source_file,30,true,av2|vvc,${FFE_PUBLIC_VIDEO_ROOT}/screen/Spreadsheet_SDR_1920x1080p30_yuv422p.y4m
+ecf6_mission_control_3,1920,1080,33,yuv444p8,source_file,60,true,av2|vvc,${FFE_PUBLIC_VIDEO_ROOT}/screen/MissionControlClip3_SDR_1920x1080p60_yuv444p.y4m
