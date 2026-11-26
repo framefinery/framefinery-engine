@@ -298,7 +298,7 @@ where
         let has_frame = self
             .source
             .read_frame(&mut self.frame)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err.to_string()))?;
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
         if !has_frame {
             return Ok(false);
         }
