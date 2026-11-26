@@ -36,6 +36,11 @@ metadata because it describes the container payload. When `--frames` is omitted,
 raw file inputs infer frame count from file size, while Y4M inputs scan `FRAME`
 markers and complete payloads.
 
+On Unix, a raw named pipe requires an explicit `--frames` limit and usable
+geometry and format metadata, for example `--video 128x128:yuv420p8`.
+Supply complete frames in the stated format. This applies only to raw input;
+Y4M inputs are scanned before encoding.
+
 Supported Y4M chroma tags currently map to planar YUV formats:
 
 - `C420`, `C420jpeg`, `C420mpeg2`, and `C420paldv` map to `yuv420p8`.

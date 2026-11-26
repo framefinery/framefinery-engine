@@ -947,8 +947,7 @@ fn resolve_frame_count(
                 if is_y4m_path(path) {
                     infer_y4m_complete_frame_count(path, frame_len, Some(frames as usize))
                 } else {
-                    let available = infer_file_complete_frame_count(path, frame_len)?;
-                    Ok((frames as usize).min(available))
+                    raw_input_frame_count(path, frame_len, Some(frames as usize))
                 }
             }
             EncodeInput::SourceFilter(_) => Ok(frames as usize),
@@ -1026,12 +1025,28 @@ fn skip_exact_y4m_payload<R: Read>(
     Ok(())
 }
 
-fn infer_file_complete_frame_count(path: &Path, frame_len: usize) -> Result<usize, String> {
+fn raw_input_frame_count(
+    path: &Path,
+    frame_len: usize,
+    explicit_limit: Option<usize>,
+) -> Result<usize, String> {
     let metadata = fs::metadata(path)
         .map_err(|err| format!("failed to stat input '{}': {err}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if metadata.file_type().is_fifo() {
+            return explicit_limit.ok_or_else(|| {
+                format!(
+                    "cannot infer frame count for raw FIFO '{}'; pass --frames",
+                    path.display()
+                )
+            });
+        }
+    }
     if !metadata.is_file() {
         return Err(format!(
-            "cannot infer frame count for non-file input '{}'; pass --frames",
+            "unsupported raw input type for '{}'",
             path.display()
         ));
     }
@@ -1052,16 +1067,17 @@ fn infer_file_complete_frame_count(path: &Path, frame_len: usize) -> Result<usiz
             frame_len
         ));
     }
-    usize::try_from(frames).map_err(|_| {
+    let available = usize::try_from(frames).map_err(|_| {
         format!(
             "input '{}' contains too many frames for this platform",
             path.display()
         )
-    })
+    })?;
+    Ok(explicit_limit.map_or(available, |limit| limit.min(available)))
 }
 
 fn infer_file_frame_count_from_eof(path: &Path, frame_len: usize) -> Result<usize, String> {
-    let complete_frames = infer_file_complete_frame_count(path, frame_len)?;
+    let complete_frames = raw_input_frame_count(path, frame_len, None)?;
     let byte_len = fs::metadata(path)
         .map_err(|err| format!("failed to stat input '{}': {err}", path.display()))?
         .len();
@@ -1746,6 +1762,32 @@ mod tests {
         expected.extend(second);
         assert_eq!(raw, expected);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn raw_regular_input_keeps_explicit_clamp_and_inferred_partial_error() {
+        let path = temp_yuv_path("explicit_raw_frame_count");
+        let frame_len = 24;
+        fs::write(&path, vec![0; 2 * frame_len + 1]).expect("write two frames and a tail");
+        assert_eq!(raw_input_frame_count(&path, frame_len, Some(1)).unwrap(), 1);
+        assert_eq!(raw_input_frame_count(&path, frame_len, Some(9)).unwrap(), 2);
+        assert!(infer_file_frame_count_from_eof(&path, frame_len)
+            .unwrap_err()
+            .contains("not a whole number"));
+        fs::write(&path, vec![0; frame_len]).expect("write one complete frame");
+        assert_eq!(
+            infer_file_frame_count_from_eof(&path, frame_len).unwrap(),
+            1
+        );
+        fs::write(&path, []).expect("write empty input");
+        assert!(raw_input_frame_count(&path, frame_len, Some(1))
+            .unwrap_err()
+            .contains("is empty"));
+        fs::write(&path, [0]).expect("write less than one frame");
+        assert!(raw_input_frame_count(&path, frame_len, Some(1))
+            .unwrap_err()
+            .contains("less than one"));
+        fs::remove_file(path).expect("remove raw input");
     }
 
     #[test]
