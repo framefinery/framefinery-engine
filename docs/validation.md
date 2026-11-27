@@ -124,6 +124,33 @@ Keep empirical scripts, manifests, inputs, results, comparisons and prior/reject
 records outside the checkout and Git. Portable policy and behavioral regressions
 belong in Git. Stop for independent review with remaining gaps explicit.
 
+## Portable streaming smoke
+
+Install the Rust `wasm32-unknown-unknown` target and Node.js, and select the
+required AVM and VTM decoders. Run this command from the checkout:
+
+```sh
+FRAMEFINERY_AV2_DECODER=/path/to/avmdec \
+FRAMEFINERY_VTM_DECODER=/path/to/DecoderAppStatic \
+python3 scripts/streaming_smoke.py --output /path/to/validation-output
+```
+
+The command builds native `ff` and the WASM module in private Cargo target
+directories. It runs the two required native open-session prefix tests and
+the generated CLI smoke for both codecs in lossless and QP24 modes with GOP3.
+Node executes the compiled WASM and compares lossless bitstreams to native
+`ff`. Both required decoders check every WASM prefix. The tests exercise pending
+output, drain, reconfigure, flush and abort. The output retains build and test
+commands, status and artifacts in a new directory per run.
+
+To include the real demo page and its loopback receiver, add
+`--chromium /path/to/chromium --chromedriver /path/to/chromedriver` using
+matching local versions. Use `--browser-temp-dir` to select a local directory
+for the temporary Chromium profile. This case uses deterministic canvas capture and checks
+recording completion and abort on a send failure. The script reports explicitly
+when Chromium is omitted. This smoke has no full-media rows, performance verdict
+or platform feature matrix. For wider coverage use the relevant targets below.
+
 ## Incremental Session Reference Check
 
 The AV2 session regression uses generated six-frame 8/10-bit YUV420 sequences
