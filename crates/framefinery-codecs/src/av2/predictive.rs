@@ -244,18 +244,15 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     if tile_layout.is_single_tile() {
         return None;
     }
-    let colocated_only = visible_geometry.is_coded()
+    let wide_tile = tile_layout.has_lossless_regular_inter_wide_tile();
+    let colocated_layout =
+        (tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile);
+    let colocated_only = colocated_layout
+        && visible_geometry.is_coded()
         && stream_format.chroma_format == Av2ChromaFormat::Yuv420
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
-        && tile_layout.cols == 4
         && matches!(tile_layout.rows, 1 | 2);
-    if tile_layout.has_four_or_more_tile_columns() && !colocated_only {
-        return None;
-    }
-    if tile_layout.has_lossless_regular_inter_wide_tile() {
-        // Uneven two-column layouts with a tile wider than 512 pixels hit the
-        // same lossless inter entropy mismatch in AVM. Keep those streams
-        // predictive by falling back to closed-loop keys for now.
+    if (tile_layout.has_four_or_more_tile_columns() || wide_tile) && !colocated_only {
         return None;
     }
 
@@ -307,7 +304,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
             if *zero_mv {
                 Av2PredictiveTileMode::ZeroMv
             } else if colocated_only {
-                // The four-column profile uses zero motion only. The
+                // The colocated profile uses zero motion only. The
                 // narrow NEWMV predictor does not model the decoder stack.
                 lossless_tile_colocated_modes(layout, frame, reference, *region)
                     .unwrap_or(Av2PredictiveTileMode::Intra)
