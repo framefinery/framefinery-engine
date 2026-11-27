@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -20,9 +21,13 @@ from typing import Any
 
 import encode_tradeoff
 import generate_test_vectors
+import reference_tools
+import run_validation_set
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+VVC_FAST_SEARCH_LEVELS = ("off", "conservative", "moderate", "aggressive", "lossless-speed")
+
 DEFAULT_SET = "local-aomctc-b2-scc-1080p-lossless-50f"
 DEFAULT_VECTOR_DIR = REPO_ROOT / "verification" / "generated" / "test_vectors"
 DEFAULT_OUT_DIR = REPO_ROOT / "verification" / "generated" / "encode_matrix"
@@ -59,7 +64,7 @@ def main() -> int:
     parser.add_argument("--vvc-lossy-qp", type=parse_qp, default=24)
     parser.add_argument(
         "--vvc-fast-search",
-        choices=("off", "conservative", "moderate", "aggressive", "lossless-speed"),
+        choices=VVC_FAST_SEARCH_LEVELS,
         default="lossless-speed",
         help="optional VVC mode-search pruning level passed as --set fast-search=<level>",
     )
@@ -91,6 +96,8 @@ def main() -> int:
         action="store_true",
         help="write reconstruction artifacts and include recon_sha256 in the JSON report",
     )
+    parser.add_argument("--reference-mode", choices=("off", "auto", "required"), default="off",
+                        help="validate each encoded stream against an external decoder")
     parser.add_argument(
         "--baseline-json",
         type=Path,
@@ -121,6 +128,9 @@ def main() -> int:
     if args.rerender_json is not None:
         return rerender_report(args)
 
+    if args.reference_mode != "off" and not args.write_recon:
+        parser.error("reference validation requires --write-recon")
+
     if not args.ff.exists():
         print(f"error: missing CLI binary: {args.ff}; run 'make build' first", file=sys.stderr)
         return 2
@@ -128,6 +138,10 @@ def main() -> int:
     args.frames = args.frames or None
     codecs = args.codec or ["av2", "vvc"]
     modes = args.mode or ["lossless", "lossy"]
+    decoder_pins = required_decoder_pins(codecs) if args.reference_mode == "required" else {}
+    if decoder_pins:
+        os.environ.update(reference_environment(decoder_pins))
+        os.environ.pop(reference_tools.GLOBAL_DECODER_ENV, None)
     run_name = args.run_name or time.strftime("%Y%m%d-%H%M%S")
     run_dir = (args.out_dir / run_name).resolve()
     log_dir = run_dir / "logs"
@@ -184,6 +198,8 @@ def main() -> int:
         cleanup_cached_vector_artifacts(args, generated_source_cache)
     skipped = count_skipped(vector_set, codecs, modes, args.limit)
     apply_av2_parity_gaps(results)
+    if decoder_pins and decoder_pins != required_decoder_pins(codecs):
+        raise SystemExit("required matrix decoder changed during the run")
 
     report = {
         "set": args.set,
@@ -198,6 +214,8 @@ def main() -> int:
         "cleanup_output": args.cleanup_output,
         "cleanup_vectors": args.cleanup_vectors,
         "write_recon": args.write_recon,
+        "reference_mode": args.reference_mode,
+        "decoders": decoder_pins,
         "fail_on_regress": args.fail_on_regress,
         "skipped": skipped,
         "results": results,
@@ -316,6 +334,9 @@ def run_case(
     output = case_dir / f"{stem}.{codec_extension(codec)}"
     recon = case_dir / f"{stem}_recon.{raw_extension(vector)}"
     log = log_dir / f"{codec}_{mode}_{stem}.log"
+    reference_recon = case_dir / f"{stem}_reference.{raw_extension(vector)}"
+    if args.reference_mode != "off":
+        reference_recon.unlink(missing_ok=True)
     av2_stats_path = codec_stats_path_for_case(codec, mode, stem, args, "av2")
     vvc_stats_path = codec_stats_path_for_case(codec, mode, stem, args, "vvc")
     output.unlink(missing_ok=True)
@@ -352,7 +373,7 @@ def run_case(
         settings.append(f"gop={args.av2_gop}")
     if codec == "vvc":
         settings.append(f"gop={args.vvc_gop}")
-    if codec == "vvc" and args.vvc_fast_search != "off":
+    if codec == "vvc":
         settings.append(f"fast-search={args.vvc_fast_search}")
     for setting in settings:
         command.extend(["--set", setting])
@@ -386,8 +407,29 @@ def run_case(
             f"encode failed for {codec} {mode} {vector.filename}; see {relpath(log)}"
         )
     require_non_empty(output, "bitstream", vector.filename, log)
+    reference_status = None
     if args.write_recon:
         require_non_empty(recon, "reconstruction", vector.filename, log)
+    if args.reference_mode != "off":
+        if not vector.filters:
+            expected_bytes = generate_test_vectors.raw_frame_len(vector) * vector.frames
+            if recon.stat().st_size != expected_bytes:
+                raise SystemExit(f"matrix reconstruction size differs from requested interval: {vector.filename}")
+        if mode == "lossless" and run_validation_set.filters_preserve_source(vector):
+            original = vector if use_source_filter or (
+                args.direct_source_files and vector.pattern == "source_file"
+            ) else source_path
+            source_status = run_validation_set.validate_lossless_source(original, recon)
+            if source_status is None or source_status[0] != "PASS":
+                raise SystemExit(f"matrix lossless source validation failed: {source_status}; see {relpath(log)}")
+        reference_status = run_validation_set.validate_reference_decode(
+            argparse.Namespace(codec=codec, reference_mode=args.reference_mode),
+            output, recon, reference_recon, log, vector,
+        )
+        if reference_status is None or reference_status[0] == "FAIL" or (
+            args.reference_mode == "required" and reference_status[0] != "PASS"
+        ):
+            raise SystemExit(f"matrix reference validation failed: {reference_status}; see {relpath(log)}")
     psnr_all_mean = mean_psnr_all(process.stdout)
     if psnr_all_mean is None:
         raise SystemExit(
@@ -424,6 +466,8 @@ def run_case(
         "psnr_all_mean": psnr_all_mean,
         "bitstream_sha256": bitstream_sha256,
         "recon_sha256": recon_sha256,
+        "reference_status": reference_status[0] if reference_status else None,
+        "reference_sha256": sha256_file(reference_recon) if reference_recon.exists() else None,
         "log": str(relpath(log)),
     }
     if av2_stats_path is not None:
@@ -433,6 +477,8 @@ def run_case(
         require_non_empty(vvc_stats_path, "VVC stats", vector.filename, log)
         result["vvc_stats"] = str(relpath(vvc_stats_path))
     cleanup_success_artifacts(args, output, recon)
+    if args.reference_mode != "off" and args.cleanup_recon:
+        reference_recon.unlink(missing_ok=True)
     return result
 
 
@@ -917,6 +963,24 @@ def source_fps_value(value: str | None) -> float | None:
 def require_non_empty(path: Path, label: str, vector_name: str, log: Path) -> None:
     if not path.exists() or path.stat().st_size == 0:
         raise SystemExit(f"{label} missing or empty for {vector_name}; see {relpath(log)}")
+
+
+def required_decoder_pins(codecs: list[str] | tuple[str, ...]) -> dict:
+    manifests = reference_tools.load_manifests(reference_tools.DEFAULT_MANIFEST_DIR)
+    pins = {}
+    for codec in codecs:
+        selected = reference_tools.resolve_tool(manifests[codec], "decoder", no_build=True)
+        executable = shutil.which(selected)
+        if executable is None:
+            raise ValueError(f"required {codec} decoder is unavailable: {selected}")
+        path = Path(executable).absolute()
+        pins[codec] = {"path": str(path), "sha256": sha256_file(path)}
+    return pins
+
+
+def reference_environment(pins: dict) -> dict[str, str]:
+    names = {"av2": "FRAMEFINERY_AV2_DECODER", "vvc": "FRAMEFINERY_VTM_DECODER"}
+    return {names[codec]: pin["path"] for codec, pin in pins.items()}
 
 
 def sha256_file(path: Path) -> str:

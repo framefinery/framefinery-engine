@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -59,7 +60,8 @@ def main() -> int:
     parser.add_argument("--reference-mode", choices=("auto", "required", "off"), default="required")
     parser.add_argument("--av2-lossy-qp", type=int, default=24)
     parser.add_argument("--vvc-lossy-qp", type=int, default=19)
-    parser.add_argument("--vvc-fast-search", default="lossless-speed")
+    parser.add_argument("--vvc-fast-search", choices=benchmark_encode_matrix.VVC_FAST_SEARCH_LEVELS,
+                        default="lossless-speed")
     parser.add_argument("--six-vector-set", default="release-six-vectors-full")
     parser.add_argument("--six-vector-baseline-json", type=Path)
     parser.add_argument(
@@ -124,9 +126,12 @@ def main() -> int:
     records: list[RunRecord] = []
     try:
         identity = evidence_identity(args)
+        if identity["decoders"]:
+            env.pop(benchmark_encode_matrix.reference_tools.GLOBAL_DECODER_ENV, None)
+            env.update(benchmark_encode_matrix.reference_environment(identity["decoders"]))
         for command_name, command in expected_commands:
             records.append(run_logged(command_name, command, run_log_dir, env))
-        matrix = load_matrix(args, matrix_path)
+        matrix = load_matrix(args, matrix_path, identity["decoders"])
         if identity != evidence_identity(args):
             raise ValueError("run inputs changed during pre-release validation")
         report = write_report(args, run_dir, records, matrix_path, matrix)
@@ -236,7 +241,7 @@ def validation_command(
         command.append("--source-filters")
     if direct_source_files:
         command.append("--direct-source-files")
-    if codec == "vvc" and args.vvc_fast_search != "off":
+    if codec == "vvc":
         command.extend(["--setting", f"fast-search={args.vvc_fast_search}"])
     if mode == "lossy":
         command.append("--force-lossy")
@@ -273,6 +278,9 @@ def six_vector_command(args: argparse.Namespace, out_dir: Path, matrix_name: str
         "--vvc-gop",
         "-1",
         "--direct-source-files",
+        "--write-recon",
+        "--reference-mode", args.reference_mode,
+        "--cleanup-recon",
         "--cleanup-output",
         "--cleanup-vectors",
     ]
@@ -364,23 +372,25 @@ def evidence_identity(args: argparse.Namespace) -> dict:
                  "release-aomctc", args.six_vector_set}
     manifests = benchmark_encode_matrix.generate_test_vectors
     files = [args.ff, *(REPO_ROOT / "scripts" / name for name in
-                        ("prerelease_validation.py", "run_validation_set.py",
+                        ("prerelease_validation.py", "run_validation_set.py", "reference_tools.py",
                          "benchmark_encode_matrix.py", "generate_test_vectors.py"))]
     for directory in (args.set_dir, args.set_dir / manifests.LOCAL_SET_DIR):
         files.extend(path for path in sorted(directory.glob("*.csv")) if path.stem in set_names)
     if args.six_vector_baseline_json is not None:
         files.append(args.six_vector_baseline_json)
-    return {"aomctc_root": str(Path(args.aomctc_root).expanduser().resolve()),
+    decoders = benchmark_encode_matrix.required_decoder_pins(CODECS) if args.reference_mode == "required" else {}
+    return {"aomctc_root": args.aomctc_root, "decoders": decoders,
             "files": {str(path.resolve()): sha256_file(path) for path in files}}
 
 
-def load_matrix(args: argparse.Namespace, matrix_path: Path) -> dict:
+def load_matrix(args: argparse.Namespace, matrix_path: Path, decoders: dict) -> dict:
     report = json.loads(matrix_path.read_text())
     expected = {"run_name": matrix_path.stem, "set": args.six_vector_set,
                 "ff": str(args.ff.resolve()), "av2_gop": -1, "vvc_gop": -1,
                 "av2_lossy_qp": args.av2_lossy_qp, "vvc_lossy_qp": args.vvc_lossy_qp,
                 "vvc_fast_search": args.vvc_fast_search, "cleanup_output": True,
-                "cleanup_vectors": True}
+                "cleanup_vectors": True, "write_recon": True, "cleanup_recon": True,
+                "reference_mode": args.reference_mode, "decoders": decoders}
     if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
         raise ValueError("six-vector matrix identity or settings differ from the requested run")
 
@@ -402,6 +412,14 @@ def load_matrix(args: argparse.Namespace, matrix_path: Path) -> dict:
     if ([tuple(row[key] for key in keys) for row in results] != expected_rows
             or any(type(row["bytes"]) is not int or row["bytes"] <= 0 for row in results)):
         raise ValueError("six-vector matrix lacks exact nonempty coverage")
+    for row in results:
+        for field in ("bitstream_sha256", "recon_sha256"):
+            if re.fullmatch(r"[0-9a-f]{64}", row.get(field, "")) is None:
+                raise ValueError(f"six-vector matrix row lacks {field}: {row['vector']}")
+        if args.reference_mode == "required" and (
+            row.get("reference_status") != "PASS" or row.get("reference_sha256") != row["recon_sha256"]
+        ):
+            raise ValueError(f"six-vector matrix row lacks matching required reference: {row['vector']}")
     return report
 
 
@@ -424,7 +442,7 @@ def existing_records(
         records.append(RunRecord(name, command, log, "PASS", step["seconds"]))
     if previous["matrix_sha256"] != sha256_file(matrix_path):
         raise ValueError("six-vector matrix JSON differs from the live run receipt")
-    return records, load_matrix(args, matrix_path)
+    return records, load_matrix(args, matrix_path, previous["identity"]["decoders"])
 
 
 def validation_table_section(record: RunRecord) -> list[str]:

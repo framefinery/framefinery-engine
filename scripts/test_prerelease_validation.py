@@ -1,5 +1,6 @@
 """Verify fail-closed report regeneration through the prerelease entry point."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -40,7 +41,8 @@ class PrereleaseTests(unittest.TestCase):
             "run_name": "run-six-vectors-full", "set": "sample", "ff": str(self.ff),
             "av2_gop": -1, "vvc_gop": -1, "av2_lossy_qp": 24, "vvc_lossy_qp": 19,
             "vvc_fast_search": "lossless-speed", "cleanup_output": True, "cleanup_vectors": True,
-            "skipped": 0, "results": [],
+            "write_recon": True, "cleanup_recon": True, "reference_mode": "required",
+            "decoders": {}, "skipped": 0, "results": [],
         }
         vector = prerelease.benchmark_encode_matrix.load_vector_set("sample", self.root).vectors[0]
         for codec in prerelease.CODECS:
@@ -49,6 +51,8 @@ class PrereleaseTests(unittest.TestCase):
                     "codec": codec, "mode_key": mode, "mode": mode, "vector": vector.name,
                     "filename": vector.filename, "format": vector.fmt, "width": 16, "height": 16,
                     "frames": 1, "bytes": 12, "seconds": 1.0, "fps": 1.0, "log": "test",
+                    "bitstream_sha256": "a" * 64, "recon_sha256": "b" * 64,
+                    "reference_status": "PASS", "reference_sha256": "b" * 64,
                 })
 
     def run_main(self, *extra, child_exit=0):
@@ -65,6 +69,7 @@ class PrereleaseTests(unittest.TestCase):
         with (
             patch.object(sys, "argv", self.args + list(extra)),
             patch.dict(os.environ),
+            patch.object(prerelease.benchmark_encode_matrix, "required_decoder_pins", return_value={}),
             patch.object(prerelease, "validation_commands", side_effect=validation_with_paths),
             patch.object(prerelease, "six_vector_command", return_value=matrix),
             contextlib.redirect_stdout(io.StringIO()),
@@ -134,6 +139,34 @@ class PrereleaseTests(unittest.TestCase):
         receipt = json.loads(self.receipt.read_text())
         self.assertEqual(receipt["steps"][0]["command"][-2:], [str(self.root), str(baseline)])
         self.assertEqual(receipt["identity"]["aomctc_root"], str(self.root))
+
+    def test_receipt_refuses_missing_or_mismatched_required_matrix_reference(self):
+        for digest in ("", "c" * 64):
+            with self.subTest(digest=digest):
+                self.matrix["results"][0]["reference_sha256"] = digest
+                self.assertEqual(self.run_main(), 1)
+                self.assertFalse(self.receipt.exists())
+                self.args[self.args.index("--run-name") + 1] = "second"
+                self.run_dir = self.out / "second"
+                self.receipt = self.run_dir / "pre-release-validation.json"
+                self.matrix_path = self.run_dir / "encode_matrix" / "second-six-vectors-full.json"
+                self.matrix["run_name"] = "second-six-vectors-full"
+
+    def test_fast_search_off_is_an_explicit_vvc_setting(self):
+        args = argparse.Namespace(
+            ff=self.ff, set_dir=self.root, vector_dir=self.root, encoded_dir=self.root,
+            validation_log_dir=self.root, reference_mode="required", vvc_fast_search="off",
+            av2_lossy_qp=24, vvc_lossy_qp=19, six_vector_set="sample",
+            six_vector_baseline_json=None,
+        )
+        self.assertIn("fast-search=off", prerelease.validation_command(args, "sample", "vvc", "lossless"))
+        self.assertNotIn("fast-search=off", prerelease.validation_command(args, "sample", "av2", "lossless"))
+        command = prerelease.six_vector_command(args, self.out, "matrix")
+        self.assertIn("--write-recon", command)
+        self.assertEqual(command[command.index("--reference-mode") + 1], "required")
+        with self.assertRaises(SystemExit) as raised:
+            self.run_main("--vvc-fast-search", "invalid")
+        self.assertEqual(raised.exception.code, 2)
 
     def test_required_validation_rejects_empty_offset_or_codec_filter(self):
         command = [

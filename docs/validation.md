@@ -407,7 +407,11 @@ the combined Markdown checkpoint under
 Run `python3 scripts/prerelease_validation.py` with the original script arguments
 and `--report-only` to regenerate Markdown from a completed live run. The command
 checks the live run receipt, exact command
-arguments, validation logs and matrix JSON. Runs made before the receipt was
+arguments, validation logs and matrix JSON. Required mode pins the AVM and VTM
+executables and checks each matrix row's encoded artifact, internal
+reconstruction, and matching external decoder reconstruction before allowing
+cleanup. The VVC fast-search setting is passed explicitly, including `off`.
+Runs made before the receipt was
 introduced need a new live run to produce verified reports.
 The six-vector matrix keeps the native 4:2:0 AOM CTC rows as direct Y4M input,
 materializes derived 4:2:2/4:4:4 rows through `source_y4m_convert`, reuses them
