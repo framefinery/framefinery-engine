@@ -7,7 +7,6 @@ impl Av2Black444TilePlan {
         lossless: &mut Av2LosslessSubsampledTileState<'_>,
         reference: &[u8],
         palette: Option<&Av2LumaPalette444>,
-        use_regular_inter_txb_contexts: bool,
     ) {
         let mut partition_context =
             Av2PartitionContext::new(self.visible_rows_mi, self.visible_cols_mi);
@@ -115,8 +114,17 @@ impl Av2Black444TilePlan {
                                     &inter_context,
                                     total_refs,
                                 );
-                                if use_regular_inter_txb_contexts {
-                                    write_lossless_tx_size_4x4(writer, decision.block_size);
+                                if decision.block_size.width != 4 || decision.block_size.height != 4 {
+                                    let group = decision.block_size.lossless_tx_size_group();
+                                    let mut cdf = DEFAULT_LOSSLESS_TX_SIZE_CDFS[group];
+                                    writer.write_symbol_with_key(
+                                        "tile.inter.lossless_tx_size_4x4",
+                                        group,
+                                        0,
+                                        &mut cdf,
+                                        2,
+                                        false,
+                                    );
                                 }
                                 skip_context.update_leaf(
                                     decision.row,
@@ -406,7 +414,6 @@ impl Av2Black444TilePlan {
                                     reference,
                                     mv_row_px,
                                     mv_col_px,
-                                    use_regular_inter_txb_contexts,
                                 );
                                 coded_mi_context.update_leaf(
                                     decision.row,

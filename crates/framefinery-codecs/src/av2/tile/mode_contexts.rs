@@ -231,23 +231,31 @@ impl Av2InterModeContext {
         }
     }
 
-    fn intra_inter_ctx(&self, row_mi: usize, col_mi: usize) -> usize {
-        let left = self.left_state(row_mi, col_mi);
-        let above = self.above_state(row_mi, col_mi);
-        match (left, above) {
-            (Some(left), Some(above)) => match (!left.inter, !above.inter) {
+    fn intra_inter_ctx(
+        &self,
+        row_mi: usize,
+        col_mi: usize,
+        block_size: Av2MvpBlockSize,
+    ) -> usize {
+        // AVM forms the line-buffer list in this order and uses its first
+        // two available entries, including both entries if they name the
+        // same neighboring block.
+        let mut neighbors = [
+            self.bottom_left_state(row_mi, col_mi, block_size),
+            self.above_right_state(row_mi, col_mi, block_size),
+            self.left_state(row_mi, col_mi),
+            self.above_state(row_mi, col_mi),
+        ]
+        .into_iter()
+        .flatten();
+        match (neighbors.next(), neighbors.next()) {
+            (Some(first), Some(second)) => match (!first.inter, !second.inter) {
                 (true, true) => 3,
                 (true, false) | (false, true) => 1,
                 (false, false) => 0,
             },
-            (Some(neighbor), None) | (None, Some(neighbor)) => {
-                if neighbor.inter {
-                    0
-                } else {
-                    3
-                }
-            }
-            (None, None) => 0,
+            (Some(neighbor), None) => 2 * usize::from(!neighbor.inter),
+            (None, _) => 0,
         }
     }
 
@@ -258,20 +266,25 @@ impl Av2InterModeContext {
         block_size: Av2MvpBlockSize,
         ref_frame: u8,
     ) -> usize {
-        let row_state = self
-            .above_right_state(row_mi, col_mi, block_size)
-            .or_else(|| self.above_state(row_mi, col_mi));
-        let col_state = self
-            .bottom_left_state(row_mi, col_mi, block_size)
-            .or_else(|| self.left_state(row_mi, col_mi));
-        let row_match = row_state.is_some_and(|state| state.inter && state.ref_frame == ref_frame);
-        let col_match = col_state.is_some_and(|state| state.inter && state.ref_frame == ref_frame);
-        let newmv_count = [row_state, col_state]
+        let row = [
+            self.above_right_state(row_mi, col_mi, block_size),
+            self.above_state(row_mi, col_mi),
+        ];
+        let col = [
+            self.bottom_left_state(row_mi, col_mi, block_size),
+            self.left_state(row_mi, col_mi),
+        ];
+        let matches_ref = |state: Av2InterNeighborState| state.inter && state.ref_frame == ref_frame;
+        let row_match = row.into_iter().flatten().any(matches_ref);
+        let col_match = col.into_iter().flatten().any(matches_ref);
+        // AVM scans both endpoints of each edge. A farther endpoint cannot
+        // suppress a matching or NEWMV neighbor at the nearer endpoint.
+        let any_newmv = row
             .into_iter()
+            .chain(col)
             .flatten()
-            .filter(|state| state.inter && state.ref_frame == ref_frame && state.newmv)
-            .count();
-        usize::from(row_match) + usize::from(col_match) + usize::from(newmv_count > 0) * 2
+            .any(|state| matches_ref(state) && state.newmv);
+        usize::from(row_match) + usize::from(col_match) + 2 * usize::from(any_newmv)
     }
 
     fn single_ref_ctx(
@@ -531,7 +544,7 @@ fn write_inter_intra_flag(
     inter_context: &Av2InterModeContext,
     is_inter: bool,
 ) {
-    let intra_inter_ctx = inter_context.intra_inter_ctx(decision.row, decision.col);
+    let intra_inter_ctx = inter_context.intra_inter_ctx(decision.row, decision.col, decision.block_size);
     let mut intra_inter_cdf = DEFAULT_INTRA_INTER_CDFS[intra_inter_ctx];
     writer.write_symbol_with_static_cdf_key(
         "tile.inter.is_inter",
@@ -608,7 +621,7 @@ fn write_inter_newmv(
     mv_col_px: i16,
     skip_txfm: bool,
 ) {
-    let intra_inter_ctx = inter_context.intra_inter_ctx(decision.row, decision.col);
+    let intra_inter_ctx = inter_context.intra_inter_ctx(decision.row, decision.col, decision.block_size);
     let mut intra_inter_cdf = DEFAULT_INTRA_INTER_CDFS[intra_inter_ctx];
     writer.write_symbol_with_static_cdf_key(
         "tile.inter.is_inter",

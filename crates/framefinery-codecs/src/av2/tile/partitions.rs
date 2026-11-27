@@ -20,7 +20,7 @@ fn choose_largest_lossless_partition(
         return Av2MvpPartition::None;
     }
 
-    let allowed = allowed_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+    let allowed = planner_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
     if let Some(forced) =
         forced_boundary_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi)
     {
@@ -49,7 +49,7 @@ fn choose_luma_palette_partition(
 ) -> Av2MvpPartition {
     if block_size.is_partition_point() {
         let allowed =
-            allowed_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+            planner_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
         if let Some(forced) =
             forced_boundary_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi)
         {
@@ -106,7 +106,7 @@ fn choose_8x8_leaf_partition(
         return Av2MvpPartition::None;
     }
 
-    let allowed = allowed_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+    let allowed = planner_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
     if let Some(forced) =
         forced_boundary_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi)
     {
@@ -231,7 +231,7 @@ impl Av2AllowedPartitions {
     }
 }
 
-fn allowed_partitions(
+fn signaled_partitions(
     row_mi: usize,
     col_mi: usize,
     block_size: Av2MvpBlockSize,
@@ -243,10 +243,8 @@ fn allowed_partitions(
     let mut allowed = Av2AllowedPartitions {
         none: has_rows && has_cols && partition_aspect_allowed(block_size, Av2MvpPartition::None),
         horz: block_size.subsize_dims(Av2MvpPartition::Horz).is_some()
-            && rect_type_implied_by_bsize(block_size) != Some(Av2MvpPartition::Vert)
             && partition_aspect_allowed(block_size, Av2MvpPartition::Horz),
         vert: block_size.subsize_dims(Av2MvpPartition::Vert).is_some()
-            && rect_type_implied_by_bsize(block_size) != Some(Av2MvpPartition::Horz)
             && partition_aspect_allowed(block_size, Av2MvpPartition::Vert),
     };
     if !allowed.none && !allowed.horz && !allowed.vert {
@@ -255,12 +253,36 @@ fn allowed_partitions(
     allowed
 }
 
-fn rect_type_implied_by_bsize(block_size: Av2MvpBlockSize) -> Option<Av2MvpPartition> {
-    match (block_size.width, block_size.height) {
-        (8, 32) | (16, 64) | (8, 64) => Some(Av2MvpPartition::Horz),
-        (32, 8) | (64, 16) | (64, 8) => Some(Av2MvpPartition::Vert),
-        _ => None,
-    }
+fn planner_partitions(
+    row_mi: usize,
+    col_mi: usize,
+    block_size: Av2MvpBlockSize,
+    visible_rows_mi: usize,
+    visible_cols_mi: usize,
+) -> Av2AllowedPartitions {
+    let mut allowed =
+        representable_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+    // Keep the existing rectangular search policy for planners without a
+    // per-leaf inter mode map.
+    allowed.vert &= (block_size.width, block_size.height) != (16, 64);
+    allowed.horz &= (block_size.width, block_size.height) != (64, 16);
+    allowed
+}
+
+fn representable_partitions(
+    row_mi: usize,
+    col_mi: usize,
+    block_size: Av2MvpBlockSize,
+    visible_rows_mi: usize,
+    visible_cols_mi: usize,
+) -> Av2AllowedPartitions {
+    let mut allowed =
+        signaled_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+    // These splits are legal in AV2's shared tree, but their 4-pixel-wide
+    // descendants are outside the encoder's supported shapes.
+    allowed.vert &= (block_size.width, block_size.height) != (8, 32);
+    allowed.horz &= (block_size.width, block_size.height) != (32, 8);
+    allowed
 }
 
 fn partition_aspect_allowed(block_size: Av2MvpBlockSize, partition: Av2MvpPartition) -> bool {
@@ -325,7 +347,7 @@ fn write_partition(
     visible_rows_mi: usize,
     visible_cols_mi: usize,
 ) {
-    let allowed = allowed_partitions(
+    let allowed = signaled_partitions(
         decision.row,
         decision.col,
         decision.block_size,
@@ -368,7 +390,7 @@ fn write_partition(
         return;
     }
 
-    if allowed.horz && allowed.vert && rect_type_implied_by_bsize(decision.block_size).is_none() {
+    if allowed.horz && allowed.vert {
         let ctx = partition_context.rect_context(decision.row, decision.col, decision.block_size);
         let mut cdf = DEFAULT_RECT_TYPE_CDFS[ctx];
         trace_partition_symbol(

@@ -126,7 +126,6 @@ fn write_lossless_inter_residual_coefficients(
     reference: &[u8],
     mv_row_px: i16,
     mv_col_px: i16,
-    use_regular_inter_txb_contexts: bool,
 ) {
     let txb_width = decision
         .block_size
@@ -153,19 +152,11 @@ fn write_lossless_inter_residual_coefficients(
                 mv_col_px,
             );
             if tx4x4_residual_is_zero(&residual) {
-                if use_regular_inter_txb_contexts {
-                    write_y_inter_txb_all_zero(writer, skip_ctx);
-                } else {
-                    write_y_txb_all_zero(writer, skip_ctx);
-                }
+                write_y_inter_txb_all_zero(writer, skip_ctx);
                 0
             } else {
                 let coefficients = tx4x4_coefficients_from_residual(&residual, false);
-                if use_regular_inter_txb_contexts {
-                    write_luma_inter_residual_txb(writer, skip_ctx, dc_sign_ctx, &coefficients).0
-                } else {
-                    write_luma_palette_residual_txb(writer, skip_ctx, dc_sign_ctx, &coefficients).0
-                }
+                write_luma_lossless_inter_residual_txb(writer, skip_ctx, dc_sign_ctx, &coefficients).0
             }
         },
     );
@@ -184,7 +175,7 @@ fn write_lossless_inter_residual_coefficients(
         chroma_span,
         Av2LosslessChromaResidualSyntax {
             coefficient_use_fsc: false,
-            u_syntax_use_fsc: use_regular_inter_txb_contexts,
+            u_syntax_use_fsc: true,
             v_syntax_use_fsc: false,
         },
         |lossless, plane, x0, y0| {

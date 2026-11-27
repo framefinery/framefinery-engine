@@ -25,6 +25,116 @@ mod tests {
     use super::*;
 
     #[test]
+    fn av2_single_inter_mode_context_scans_both_edge_endpoints() {
+        let size = Av2MvpBlockSize::new(8, 8);
+        let mut context = Av2InterModeContext::new(4, 4);
+        let left = 2 * 4 + 1;
+        let bottom_left = 3 * 4 + 1;
+        context.coded[left] = true;
+        context.inter[left] = true;
+        context.newmv[left] = true;
+        context.coded[bottom_left] = true;
+
+        assert_eq!(context.inter_single_mode_ctx(2, 2, size, 0), 3);
+        assert_eq!(context.inter_single_mode_ctx(2, 2, size, 1), 0);
+    }
+
+    #[test]
+    fn av2_inter_flag_uses_line_buffer_neighbor_order() {
+        let size = Av2MvpBlockSize::new(8, 8);
+        let mut context = Av2InterModeContext::new(4, 4);
+        let mark = |ctx: &mut Av2InterModeContext, row: usize, col: usize, inter| {
+            let i = row * 4 + col;
+            ctx.coded[i] = true;
+            ctx.inter[i] = inter;
+        };
+        mark(&mut context, 2, 1, false);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 2);
+        mark(&mut context, 1, 2, false);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 3);
+        mark(&mut context, 3, 1, true);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 1);
+        mark(&mut context, 1, 3, true);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 0);
+    }
+
+    #[test]
+    fn av2_shared_tree_signals_elongated_partition_directions() {
+        let context = Av2PartitionContext::new(32, 32);
+        for (width, height, partition, direction) in [
+            (8, 32, Av2MvpPartition::Horz, 0),
+            (32, 8, Av2MvpPartition::Vert, 1),
+            (16, 64, Av2MvpPartition::Horz, 0),
+            (64, 16, Av2MvpPartition::Vert, 1),
+        ] {
+            let decision = Av2TileDecision {
+                kind: Av2TileDecisionKind::Partition(partition),
+                row: 4,
+                col: 4,
+                block_size: Av2MvpBlockSize::new(width, height),
+            };
+            let mut writer = Av2EntropyWriter::with_cdf_updates_and_fields(false, true);
+            write_partition(&mut writer, decision, partition, &context, 32, 32);
+            let payload = writer.finish();
+            let fields: Vec<_> = payload
+                .fields
+                .iter()
+                .map(|field| (field.name, field.symbol))
+                .collect();
+            assert_eq!(
+                fields,
+                [
+                    ("tile.partition.do_split", Some(1)),
+                    ("tile.partition.rect_type", Some(direction)),
+                ],
+                "{width}x{height}",
+            );
+        }
+    }
+
+    #[test]
+    fn av2_lossless_inter_rejects_mixed_unsplittable_children() {
+        let wide = Av2MvpBlockSize::new(64, 16);
+        let mut wide_modes = vec![Av2LosslessInterBlockMode::ZeroMv; 16];
+        wide_modes[9] = Av2LosslessInterBlockMode::ZeroMvResidual;
+        wide_modes[13] = Av2LosslessInterBlockMode::ZeroMvResidual;
+        let wide_modes = Av2LosslessInterTileBlockModes::new(8, 2, wide_modes);
+        assert_eq!(
+            choose_lossless_inter_partition(0, 0, wide, 4, 16, &wide_modes),
+            Av2MvpPartition::Vert,
+        );
+
+        let tall = Av2MvpBlockSize::new(16, 64);
+        let mut tall_modes = vec![Av2LosslessInterBlockMode::ZeroMv; 16];
+        tall_modes[3] = Av2LosslessInterBlockMode::ZeroMvResidual;
+        tall_modes[11] = Av2LosslessInterBlockMode::ZeroMvResidual;
+        let tall_modes = Av2LosslessInterTileBlockModes::new(2, 8, tall_modes);
+        assert_eq!(
+            choose_lossless_inter_partition(0, 0, tall, 16, 4, &tall_modes),
+            Av2MvpPartition::Horz,
+        );
+    }
+
+    #[test]
+    fn av2_shared_tree_signals_wide_partition_direction_at_bottom_boundary() {
+        let context = Av2PartitionContext::new(142, 128);
+        let partition = Av2MvpPartition::Vert;
+        let decision = Av2TileDecision {
+            kind: Av2TileDecisionKind::Partition(partition),
+            row: 140,
+            col: 0,
+            block_size: Av2MvpBlockSize::new(64, 16),
+        };
+        let mut writer = Av2EntropyWriter::with_cdf_updates_and_fields(false, true);
+        write_partition(&mut writer, decision, partition, &context, 142, 128);
+        let payload = writer.finish();
+
+        assert_eq!(payload.fields.len(), 1);
+        assert_eq!(payload.fields[0].name, "tile.partition.rect_type");
+        assert_eq!(payload.fields[0].symbol, Some(1));
+    }
+
+    #[test]
     fn av2_black_444_tile_plan_uses_8x8_leaves() {
         let plan = Av2Black444TilePlan::for_region(
             Av2TileRegion::root(Av2VideoGeometry {

@@ -162,10 +162,18 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
 
 ## Current blockers and next experiments
 
-- AV2 lossless 1920-wide regular inter is still gated because mixed multi-column
-  tile modes can desynchronize AVM entropy decoding. A safe uniform-mode probe
-  was reference-clean but byte-neutral on the six vectors, so it was not kept as
-  an optimization.
+- AV2 lossless regular inter supports a colocated-only profile for planar
+  YUV420 at 8 and 10 bits when the visible and coded dimensions match, the
+  layout has four tile columns and one or two tile rows, and no tile exceeds
+  512 pixels in width. Exact colocated blocks can skip at zero motion. Changed
+  blocks use the existing residual or intra coding path. For layouts with four
+  or more columns, changed pictures fall back to closed-loop keys when the
+  profile is ineligible or colocated prediction finds no usable inter tile.
+  The guard for tiles wider than 512 pixels still applies. Padded or cropped
+  four-column inputs and four-column YUV422, YUV444, and RGB use that fallback.
+  The admitted
+  profile does not use NEWMV. The narrow-layout motion path, repeat handling,
+  and GOP resets retain their existing behavior.
 - VVC predictive partition/slice classification and edge geometry remain
   reference-clean for the previously covered mixed multi-CTU and 270x480
   smoke cases, with exact reconstruction. The multi-frame GOP-30 P-slice

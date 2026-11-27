@@ -893,6 +893,102 @@ fn av2_lossless_zero_mv_regular_inter_payload_emits_inter_symbols() {
 }
 
 #[test]
+fn av2_wide_lossless_colocated_modes_exclude_shifted_matches() {
+    let geometry = Av2VideoGeometry {
+        width: 16,
+        height: 8,
+    };
+    let format = Av2StreamFormat::yuv420_8();
+    let layout = planar::Av2PlanarYuvLayout::new(geometry, format.chroma_format, format.bit_depth)
+        .expect("valid 4:2:0 layout");
+    let mut reference = vec![128; Picture::expected_len(16, 8, PixelFormat::Yuv420p8)];
+    for row in reference[..16 * 8].chunks_exact_mut(16) {
+        row[8..].fill(160);
+    }
+    let mut frame = reference.clone();
+    for row in frame[..16 * 8].chunks_exact_mut(16) {
+        row[8..].fill(128);
+    }
+    let modes =
+        lossless_tile_colocated_modes(layout, &frame, &reference, Av2TileRegion::root(geometry));
+    let Some(Av2PredictiveTileMode::MixedInterIntraOrResidual {
+        intra_blocks,
+        residual_blocks,
+    }) = modes
+    else {
+        panic!("one colocated region should be predicted");
+    };
+    assert_eq!(
+        intra_blocks.block_mode_at(0, 0),
+        Some(Av2LosslessInterBlockMode::ZeroMv)
+    );
+    assert_eq!(
+        intra_blocks.block_mode_at(1, 0),
+        Some(Av2LosslessInterBlockMode::Intra)
+    );
+    assert_eq!(
+        residual_blocks.block_mode_at(1, 0),
+        Some(Av2LosslessInterBlockMode::ZeroMvResidual)
+    );
+}
+
+#[test]
+fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
+    let geometry = Av2VideoGeometry {
+        width: 16,
+        height: 8,
+    };
+    let format = Av2StreamFormat::yuv420_8();
+    let reference = vec![128; Picture::expected_len(16, 8, PixelFormat::Yuv420p8)];
+    let mut current = reference.clone();
+    current[8] = 152;
+    let block_modes = Av2LosslessInterTileBlockModes::new(
+        2,
+        1,
+        vec![
+            Av2LosslessInterBlockMode::ZeroMv,
+            Av2LosslessInterBlockMode::ZeroMvResidual,
+        ],
+    );
+    let mut reconstructed = vec![0; current.len()];
+    let payload = av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_with_fields(
+        Av2TileRegion::root(geometry),
+        Av2Black444MvpProfile::current(),
+        geometry,
+        format.chroma_format,
+        format.bit_depth,
+        &current,
+        &reference,
+        &mut reconstructed,
+        None,
+        &block_modes,
+        true,
+    );
+
+    assert_eq!(reconstructed, current);
+    let fields = &payload.fields;
+    let tx_size = fields
+        .iter()
+        .position(|field| field.name == "tile.inter.lossless_tx_size_4x4")
+        .expect("non-skipped inter leaf must signal its 4x4 transform size");
+    assert_eq!(fields[tx_size].symbol, Some(0));
+    assert_eq!(fields[tx_size - 1].name, "tile.inter.single_mode");
+    assert!(fields[tx_size + 1]
+        .name
+        .starts_with("tile.coeff.y.inter_txb_nonzero"));
+    let tx_type = fields
+        .iter()
+        .position(|field| field.name == "tile.tx_type.lossless_inter_wht")
+        .expect("nonzero lossless inter luma must signal the WHT transform type");
+    assert!(tx_type > tx_size);
+    assert_eq!(fields[tx_type].symbol, Some(0));
+    assert_eq!(fields[tx_type].fh, Some(16384));
+    assert!(fields
+        .iter()
+        .all(|field| field.name != "tile.tx_type.inter_reduced_dct_dct"));
+}
+
+#[test]
 fn av2_zero_mv_tile_payload_depends_on_shape_not_origin() {
     let profile = Av2Black444MvpProfile::current();
     let first = av2_lossless_zero_mv_inter_tile_entropy_payload_for_region_with_fields(

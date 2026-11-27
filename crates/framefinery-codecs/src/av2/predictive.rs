@@ -219,12 +219,13 @@ fn av2_lossy_subsampled_zero_mv_inter_tiles_bitstream_and_reconstruction_for_fra
 }
 
 fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-    geometry: Av2VideoGeometry,
+    visible_geometry: Av2VideoGeometry,
     stream_format: Av2StreamFormat,
     frame: &[u8],
     reference: &[u8],
     order_hint: u16,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
+    let geometry = visible_geometry.coded();
     let expected_len = Picture::expected_len(
         geometry.width,
         geometry.height,
@@ -243,11 +244,12 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     if tile_layout.is_single_tile() {
         return None;
     }
-    if tile_layout.has_four_or_more_tile_columns() {
-        // Four-column 1920-wide lossless regular-inter layouts currently
-        // desynchronize AVM's tile entropy reader on mixed inter frames.
-        // Fallback to a predictive closed-loop key frame until that entropy
-        // context issue is fixed directly.
+    let colocated_only = visible_geometry.is_coded()
+        && stream_format.chroma_format == Av2ChromaFormat::Yuv420
+        && matches!(stream_format.bit_depth.bits(), 8 | 10)
+        && tile_layout.cols == 4
+        && matches!(tile_layout.rows, 1 | 2);
+    if tile_layout.has_four_or_more_tile_columns() && !colocated_only {
         return None;
     }
     if tile_layout.has_lossless_regular_inter_wide_tile() {
@@ -284,15 +286,19 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         return None;
     }
 
-    let motion_map = motion::build_lossless_motion_map_for_regions(
-        frame,
-        reference,
-        geometry,
-        stream_format.chroma_format,
-        stream_format.bit_depth,
-        &motion_search_regions,
-    )
-    .ok();
+    let motion_map = if colocated_only {
+        None
+    } else {
+        motion::build_lossless_motion_map_for_regions(
+            frame,
+            reference,
+            geometry,
+            stream_format.chroma_format,
+            stream_format.bit_depth,
+            &motion_search_regions,
+        )
+        .ok()
+    };
     let tile_modes: Vec<_> = tile_layout
         .regions
         .iter()
@@ -300,6 +306,11 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         .map(|(region, zero_mv)| {
             if *zero_mv {
                 Av2PredictiveTileMode::ZeroMv
+            } else if colocated_only {
+                // The four-column profile uses zero motion only. The
+                // narrow NEWMV predictor does not model the decoder stack.
+                lossless_tile_colocated_modes(layout, frame, reference, *region)
+                    .unwrap_or(Av2PredictiveTileMode::Intra)
             } else if let Some(mv) = motion_map
                 .as_ref()
                 .and_then(|map| uniform_lossless_tile_motion(map, *region))
@@ -593,6 +604,38 @@ fn uniform_lossless_tile_motion(
         }
     }
     selected
+}
+
+fn lossless_tile_colocated_modes(
+    layout: planar::Av2PlanarYuvLayout,
+    frame: &[u8],
+    reference: &[u8],
+    region: Av2TileRegion,
+) -> Option<Av2PredictiveTileMode> {
+    let size = AV2_LOSSLESS_ME_BLOCK_SIZE;
+    debug_assert_eq!(region.width % size, 0);
+    debug_assert_eq!(region.height % size, 0);
+    let blocks_wide = region.width / size;
+    let blocks_high = region.height / size;
+    let mut intra = Vec::with_capacity(blocks_wide * blocks_high);
+    let mut residual = Vec::with_capacity(blocks_wide * blocks_high);
+    let mut has_match = false;
+    for y in (region.origin_y..region.origin_y + region.height).step_by(size) {
+        for x in (region.origin_x..region.origin_x + region.width).step_by(size) {
+            if layout.regions_equal_between(frame, x, y, reference, x, y, size, size) {
+                has_match = true;
+                intra.push(Av2LosslessInterBlockMode::ZeroMv);
+                residual.push(Av2LosslessInterBlockMode::ZeroMv);
+            } else {
+                intra.push(Av2LosslessInterBlockMode::Intra);
+                residual.push(Av2LosslessInterBlockMode::ZeroMvResidual);
+            }
+        }
+    }
+    has_match.then(|| Av2PredictiveTileMode::MixedInterIntraOrResidual {
+        intra_blocks: Av2LosslessInterTileBlockModes::new(blocks_wide, blocks_high, intra),
+        residual_blocks: Av2LosslessInterTileBlockModes::new(blocks_wide, blocks_high, residual),
+    })
 }
 
 fn lossless_tile_inter_block_modes(

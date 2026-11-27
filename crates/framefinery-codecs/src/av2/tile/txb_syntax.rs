@@ -2,6 +2,7 @@
 enum Av2LumaTxbSyntaxPolicy {
     Intra,
     Inter,
+    LosslessInter,
 }
 
 impl Av2LumaTxbSyntaxPolicy {
@@ -9,8 +10,8 @@ impl Av2LumaTxbSyntaxPolicy {
         match (self, all_zero) {
             (Self::Intra, true) => write_y_txb_all_zero(writer, skip_ctx),
             (Self::Intra, false) => write_y_txb_nonzero(writer, skip_ctx),
-            (Self::Inter, true) => write_y_inter_txb_all_zero(writer, skip_ctx),
-            (Self::Inter, false) => write_y_inter_txb_nonzero(writer, skip_ctx),
+            (Self::Inter | Self::LosslessInter, true) => write_y_inter_txb_all_zero(writer, skip_ctx),
+            (Self::Inter | Self::LosslessInter, false) => write_y_inter_txb_nonzero(writer, skip_ctx),
         }
     }
 
@@ -20,6 +21,11 @@ impl Av2LumaTxbSyntaxPolicy {
             Self::Inter => {
                 write_eob_y_inter(writer, eob);
                 write_regular_inter_dct_dct_tx_type(writer, eob);
+            }
+            Self::LosslessInter => {
+                write_eob_y_inter(writer, eob);
+                let mut cdf = avm_cdf2(16384, 0, 0, 0);
+                writer.write_symbol("tile.tx_type.lossless_inter_wht", 0, &mut cdf, 2, false);
             }
         }
     }
@@ -52,6 +58,21 @@ fn write_luma_inter_residual_txb(
         dc_sign_ctx,
         coefficients,
         Av2LumaTxbSyntaxPolicy::Inter,
+    )
+}
+
+fn write_luma_lossless_inter_residual_txb(
+    writer: &mut Av2EntropyWriter,
+    skip_ctx: u8,
+    dc_sign_ctx: u8,
+    coefficients: &[i32; TX4X4_SAMPLES],
+) -> (u8, bool) {
+    write_luma_regular_residual_txb(
+        writer,
+        skip_ctx,
+        dc_sign_ctx,
+        coefficients,
+        Av2LumaTxbSyntaxPolicy::LosslessInter,
     )
 }
 
