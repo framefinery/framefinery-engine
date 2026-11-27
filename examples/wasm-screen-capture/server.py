@@ -9,6 +9,7 @@ import mimetypes
 import os
 import struct
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -56,8 +57,9 @@ class Handler(SimpleHTTPRequestHandler):
         timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out_dir = capture_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
-        output = out_dir / f"screen_capture_{codec}_{frames}f_{timestamp}{suffix}"
-        output.write_bytes(data)
+        with reserve_recording(out_dir / f"screen_capture_{codec}_{frames}f_{timestamp}{suffix}") as recording:
+            recording.write(data)
+        output = Path(recording.name)
 
         body = json.dumps({"path": str(output), "bytes": len(data)}).encode("utf-8")
         self.send_response(200)
@@ -96,12 +98,12 @@ class Handler(SimpleHTTPRequestHandler):
 
         bytes_written = 0
         frames = 0
-        output = partial_output
         finished_cleanly = False
         closed_before_finish = False
-        print(f"stream started: {partial_output}", flush=True)
         try:
-            with partial_output.open("wb") as stream_file:
+            with reserve_recording(partial_output) as stream_file:
+                partial_output = Path(stream_file.name)
+                print(f"stream started: {partial_output}", flush=True)
                 self.send_ws_json({"type": "started", "path": str(partial_output)})
                 while True:
                     message = self.read_ws_message()
@@ -153,9 +155,11 @@ class Handler(SimpleHTTPRequestHandler):
             print(f"stream interrupted: {partial_output} ({bytes_written} byte(s))", flush=True)
             return
 
+        output = partial_output
         if finished_cleanly and bytes_written > 0:
-            output = out_dir / f"screen_capture_{codec}_{frames}f_{timestamp}{suffix}"
-            partial_output.replace(output)
+            output = publish_recording(
+                partial_output, out_dir / f"screen_capture_{codec}_{frames}f_{timestamp}{suffix}"
+            )
 
         print(f"stream finished: {output} ({bytes_written} byte(s), {frames} frame(s))", flush=True)
         try:
@@ -250,6 +254,34 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(header)
         self.wfile.write(payload)
         self.wfile.flush()
+
+
+def recording_paths(path: Path):
+    yield path
+    suffix = "".join(path.suffixes)
+    stem = path.name.removesuffix(suffix)
+    for index in count(2):
+        yield path.with_name(f"{stem}_{index}{suffix}")
+
+
+def reserve_recording(path: Path):
+    for candidate in recording_paths(path):
+        try:
+            return candidate.open("xb")
+        except FileExistsError:
+            continue
+
+
+def publish_recording(partial: Path, path: Path) -> Path:
+    for candidate in recording_paths(path):
+        try:
+            # The partial and final names are in the same directory. Link only
+            # if the final name is free, then remove the temporary name.
+            os.link(partial, candidate)
+        except FileExistsError:
+            continue
+        partial.unlink()
+        return candidate
 
 
 def capture_dir() -> Path:

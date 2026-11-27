@@ -22,7 +22,9 @@ The local Python server exposes `/stream` as a dependency-free WebSocket
 receiver and writes binary messages to a `.part` file as they arrive. When the
 browser sends the final frame count, the server renames the partial file to the
 normal `screen_capture_<codec>_<frames>f_<timestamp>` filename. On interruption it
-retains only the bytes already written in the `.part` file.
+retains only the bytes already written in the `.part` file. Concurrent or
+same-second recordings receive a numbered suffix if their usual filename has
+already been taken.
 
 The WASM target uses one native owned encoder session per capture. Each call
 exposes its complete output through `ff_wasm_output_ptr/len`. Copy that output

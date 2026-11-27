@@ -1,8 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
 import io
+from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import unittest
 
-from server import Handler, MAX_WS_MESSAGE_BYTES, WebSocketProtocolError
+from server import (
+    Handler,
+    MAX_WS_MESSAGE_BYTES,
+    WebSocketProtocolError,
+    publish_recording,
+    reserve_recording,
+)
 
 
 def frame_header(size, *, opcode=2, final=True):
@@ -54,6 +63,45 @@ class WebSocketMessageTests(unittest.TestCase):
         handler = self.handler(frame_header(126, opcode=9))
         with self.assertRaisesRegex(WebSocketProtocolError, "control frame is too large"):
             handler.read_ws_message()
+
+
+class RecordingPathTests(unittest.TestCase):
+    def test_same_second_interrupted_partials_preserve_each_stream(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory) / "screen_capture_vvc_stream_20300101T010101Z.vvc.part"
+
+            def interrupted(data):
+                with reserve_recording(base) as recording:
+                    recording.write(data)
+                return Path(recording.name)
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                one, two = workers.map(interrupted, (b"first", b"second"))
+            self.assertEqual(one.read_bytes(), b"first")
+            self.assertEqual(two.read_bytes(), b"second")
+            self.assertEqual({one.name, two.name}, {
+                base.name, "screen_capture_vvc_stream_20300101T010101Z_2.vvc.part",
+            })
+
+    def test_completion_does_not_overwrite_past_upload_or_stream(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory) / "screen_capture_vvc_2f_20300101T010101Z.vvc"
+            with reserve_recording(base) as upload:
+                upload.write(b"past upload")
+            first = base.with_name("first.vvc.part")
+            second = base.with_name("second.vvc.part")
+            first.write_bytes(b"first complete")
+            second.write_bytes(b"second complete")
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                completed = list(workers.map(lambda source: publish_recording(source, base), (first, second)))
+            self.assertEqual(base.read_bytes(), b"past upload")
+            self.assertEqual([path.read_bytes() for path in completed], [b"first complete", b"second complete"])
+            self.assertEqual({path.name for path in completed}, {
+                "screen_capture_vvc_2f_20300101T010101Z_2.vvc",
+                "screen_capture_vvc_2f_20300101T010101Z_3.vvc",
+            })
+            self.assertFalse(first.exists())
+            self.assertFalse(second.exists())
 
 
 if __name__ == "__main__":
