@@ -124,6 +124,66 @@ Keep empirical scripts, manifests, inputs, results, comparisons and prior/reject
 records outside the checkout and Git. Portable policy and behavioral regressions
 belong in Git. Stop for independent review with remaining gaps explicit.
 
+## Release validation checklist
+
+Run these commands from the checkout. Keep generated evidence in the requested
+run directory. Preserve original fixtures, including the persistent Wayland
+capture under `verification/generated/test_vectors/screen_capture/`, and
+user-requested browser recordings. Clean only disposable outputs.
+
+1. **Fast checks.** Run formatting and policy regressions.
+
+   ```sh
+   make fmt-check ci-policy-tests
+   ```
+
+2. **Affected streaming changes.** Select the required AVM and VTM binaries,
+   install the Rust WASM target and Node.js, and use matching Chromium and
+   ChromeDriver builds for changes to the demo page or receiver.
+
+   ```sh
+   export FRAMEFINERY_AV2_DECODER=/path/to/avmdec
+   export FRAMEFINERY_VTM_DECODER=/path/to/DecoderAppStatic
+   python3 scripts/streaming_smoke.py --output /path/to/validation-output \
+     --chromium /path/to/chromium --chromedriver /path/to/chromedriver
+   ```
+
+   The [portable smoke](#portable-streaming-smoke) runs required native
+   reference and prediction tests, generated CLI cases and compiled WASM.
+   Chromium exercises the real page and loopback receiver. Choose additional
+   affected-format or lifecycle checks when the change reaches beyond those
+   cases.
+
+3. **Full release coverage.** Run the broader build, feature, lint, packaging
+   and generated validation checks with the required decoders selected.
+
+   ```sh
+   make ci package-verify clippy-perf
+   make pre-release-validation AOMCTC_ROOT=/path/to/aomctc PRE_RELEASE_REFERENCE_MODE=required
+   ```
+
+   The prerelease target also needs every external file declared by
+   `release-aomctc` and `release-six-vectors-full`, including the persistent
+   Wayland source. A partial media inventory leaves this run pending. Retain
+   the original receipt and artifact logs. For supplemental KITTI coverage,
+   prepare the two [dashcam fixtures](../verification/test_vector_sets/README.md#kitti-dashcam)
+   at their declared dimensions from the original camera frames.
+
+   ```sh
+   export FFE_PUBLIC_VIDEO_ROOT=/path/to/public-video
+   python3 scripts/validate_public_dashcam.py --ff ./ff --output /path/to/validation-output
+   ```
+
+   Review the full measured six-vector campaign separately using the exact
+   ordinary release binary, pinned source files and required decoders. Keep
+   native frame intervals and explicit effective settings for every row.
+   Record per-row correctness, source/reference equality where applicable,
+   prediction evidence, compression, throughput and resource use across the
+   reviewed repetitions and comparator runs. Preserve failed rows and report
+   unmeasured quantities as unknown. The smoke and prerelease reports establish
+   their named coverage. Performance and architecture acceptance require
+   separate evidence and review.
+
 ## Portable streaming smoke
 
 Install the Rust `wasm32-unknown-unknown` target and Node.js, and select the
