@@ -171,10 +171,13 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
   residual or intra coding path. The guarded layouts fall back to closed-loop
   keys when the profile is ineligible or colocated prediction finds no usable
   inter tile. Four-column layouts with a tile wider than 512 pixels, padded
-  or cropped guarded inputs, and guarded RGB use that
+  or cropped guarded inputs, and guarded packed RGB use that
   fallback. The colocated profile does not use NEWMV. The existing motion
   path for narrow tiles in two-column layouts, repeat handling, and GOP
   resets retain their behavior.
+- Planar GBR8 also uses the colocated profile on uncropped four-column
+  layouts with one or two tile rows, including layouts with tiles wider
+  than 512 pixels. Packed RGB keeps the existing guard.
 - VVC predictive partition/slice classification and edge geometry remain
   reference-clean for the previously covered mixed multi-CTU and 270x480
   smoke cases, with exact reconstruction. The multi-frame GOP-30 P-slice
