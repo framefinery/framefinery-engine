@@ -464,7 +464,6 @@ pub(crate) fn av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_wit
         &mut lossless,
         reference,
         palette,
-        false,
     );
     lossless.copy_source_to_recon_region();
     writer.finish()
