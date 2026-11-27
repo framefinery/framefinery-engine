@@ -17,6 +17,7 @@ EXAMPLE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = EXAMPLE_DIR.parents[1]
 DEFAULT_OUT_DIR = REPO_ROOT / "verification" / "generated" / "wasm_screen_capture"
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_WS_MESSAGE_BYTES = 8 * 1024 * 1024
 
 
 class WebSocketProtocolError(Exception):
@@ -182,9 +183,9 @@ class Handler(SimpleHTTPRequestHandler):
         if fin:
             return opcode, payload
 
-        parts = [payload]
+        message = bytearray(payload)
         while True:
-            frame = self.read_ws_frame()
+            frame = self.read_ws_frame(MAX_WS_MESSAGE_BYTES - len(message))
             if frame is None:
                 raise EOFError("connection closed during fragmented message")
             fin, continuation_opcode, payload = frame
@@ -192,11 +193,11 @@ class Handler(SimpleHTTPRequestHandler):
                 raise WebSocketProtocolError("control frame inside fragmented message is not supported")
             if continuation_opcode != 0x0:
                 raise WebSocketProtocolError("expected WebSocket continuation frame")
-            parts.append(payload)
+            message.extend(payload)
             if fin:
-                return opcode, b"".join(parts)
+                return opcode, message
 
-    def read_ws_frame(self):
+    def read_ws_frame(self, budget: int = MAX_WS_MESSAGE_BYTES):
         header = self.rfile.read(2)
         if not header:
             return None
@@ -213,8 +214,13 @@ class Handler(SimpleHTTPRequestHandler):
             length = struct.unpack("!Q", self.read_exact(8))[0]
         if not masked:
             raise WebSocketProtocolError("client WebSocket frames must be masked")
-        if opcode in (0x8, 0x9, 0xA) and length > 125:
-            raise WebSocketProtocolError("WebSocket control frame is too large")
+        if opcode in (0x8, 0x9, 0xA):
+            if length > 125:
+                raise WebSocketProtocolError("WebSocket control frame is too large")
+        elif length > budget:
+            raise WebSocketProtocolError(
+                f"WebSocket message exceeds the {MAX_WS_MESSAGE_BYTES}-byte limit"
+            )
         mask = self.read_exact(4)
         payload = bytearray(self.read_exact(length))
         for index, byte in enumerate(payload):

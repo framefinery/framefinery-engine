@@ -160,6 +160,8 @@
       };
 
       const decoder = new TextDecoder();
+      const uploadBudgetBytes = 8 * 1024 * 1024;
+      const uploadWaitMs = 10000;
       let wasm;
       let memory;
       let stream;
@@ -343,19 +345,25 @@
         });
       }
 
-      async function waitForUploadBuffer(upload) {
-        const maxBufferedBytes = 8 * 1024 * 1024;
-        while (upload.socket.bufferedAmount > maxBufferedBytes) {
+      async function waitForUploadCapacity(upload, bytes) {
+        if (bytes > uploadBudgetBytes) {
+          throw new Error(`encoded output of ${bytes} bytes exceeds the ${uploadBudgetBytes}-byte upload limit`);
+        }
+        const deadline = performance.now() + uploadWaitMs;
+        while (true) {
           if (upload.error) {
             throw upload.error;
           }
-          if (upload.socket.readyState !== WebSocket.OPEN) {
-            throw new Error("stream socket closed while waiting for upload backpressure");
+          if (upload.aborted || upload.socket.readyState !== WebSocket.OPEN) {
+            throw new Error("stream socket closed while waiting for upload capacity");
+          }
+          if (upload.socket.bufferedAmount <= uploadBudgetBytes - bytes) {
+            return;
+          }
+          if (performance.now() >= deadline) {
+            throw new Error("timed out waiting for upload capacity");
           }
           await sleep(10);
-        }
-        if (upload.error) {
-          throw upload.error;
         }
       }
 
@@ -370,6 +378,7 @@
         if (len === 0) {
           return 0;
         }
+        await waitForUploadCapacity(upload, len);
         const ptr = wasm.ff_wasm_output_ptr();
         if (!ptr) {
           throw new Error("WASM reported last encoded output bytes without a pointer");
@@ -378,7 +387,6 @@
         upload.socket.send(chunk);
         wasm.ff_wasm_drain_output();
         upload.bytesSent += chunk.byteLength;
-        await waitForUploadBuffer(upload);
         return chunk.byteLength;
       }
 
@@ -389,7 +397,9 @@
         if (upload.socket.readyState !== WebSocket.OPEN) {
           throw new Error("stream socket closed before finish");
         }
-        upload.socket.send(JSON.stringify({ type: "finish", frames, bytes: upload.bytesSent }));
+        const message = JSON.stringify({ type: "finish", frames, bytes: upload.bytesSent });
+        await waitForUploadCapacity(upload, message.length);
+        upload.socket.send(message);
         const result = await upload.finished;
         if (upload.socket.readyState === WebSocket.OPEN) {
           upload.socket.close(1000, "finished");
@@ -526,7 +536,9 @@
             check(wasm.ff_wasm_encode_frame());
             const encodeMs = performance.now() - encodeStartMs;
             totalEncodeMs += encodeMs;
-            await streamPendingOutput(activeUpload);
+            const upload = activeUpload;
+            upload.pendingStep = streamPendingOutput(upload);
+            await upload.pendingStep;
             maybeLogProgress(maxFrames, encodeMs);
           } catch (error) {
             throw error;
@@ -576,6 +588,7 @@
             abortEncodedStream(uploadStream);
             return;
           }
+          await uploadStream.pendingStep;
           check(wasm.ff_wasm_flush());
           if (wasm.ff_wasm_output_len() > 0) {
             await streamPendingOutput(uploadStream);
