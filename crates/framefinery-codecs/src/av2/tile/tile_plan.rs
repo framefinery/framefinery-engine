@@ -201,6 +201,7 @@ impl Av2Black444TilePlan {
                     block_size,
                     visible_rows_mi,
                     visible_cols_mi,
+                    self.chroma_format,
                     self.inter_partition_modes
                         .as_ref()
                         .expect("inter partitioning needs block mode features"),

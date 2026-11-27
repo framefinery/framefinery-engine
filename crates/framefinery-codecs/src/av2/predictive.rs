@@ -221,6 +221,7 @@ fn av2_lossy_subsampled_zero_mv_inter_tiles_bitstream_and_reconstruction_for_fra
 fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
     visible_geometry: Av2VideoGeometry,
     stream_format: Av2StreamFormat,
+    rgb_identity: bool,
     frame: &[u8],
     reference: &[u8],
     order_hint: u16,
@@ -245,11 +246,16 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         return None;
     }
     let wide_tile = tile_layout.has_lossless_regular_inter_wide_tile();
-    let colocated_layout =
-        (tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile);
+    let colocated_layout = match stream_format.chroma_format {
+        Av2ChromaFormat::Yuv420 => {
+            (tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile)
+        }
+        Av2ChromaFormat::Yuv422 => tile_layout.cols == 4 && !wide_tile,
+        Av2ChromaFormat::Yuv444 if !rgb_identity => tile_layout.cols == 4 && !wide_tile,
+        _ => false,
+    };
     let colocated_only = colocated_layout
         && visible_geometry.is_coded()
-        && stream_format.chroma_format == Av2ChromaFormat::Yuv420
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
     if (tile_layout.has_four_or_more_tile_columns() || wide_tile) && !colocated_only {
@@ -355,51 +361,18 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     )
     .ok();
     let palette_ref = palette.as_ref();
-    let tile_payloads: Vec<_> = if tile_layout.tile_count() > 1 {
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = tile_layout
-                .regions
-                .iter()
-                .zip(tile_modes.iter())
-                .map(|(&region, tile_mode)| {
-                    scope.spawn(move || {
-                        av2_lossless_predictive_tile_payload_for_mode(
-                            region,
-                            tile_mode,
-                            profile,
-                            geometry,
-                            stream_format,
-                            frame,
-                            reference,
-                            palette_ref,
-                        )
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("AV2 predictive tile worker panicked"))
-                .collect()
-        })
-    } else {
-        tile_layout
-            .regions
-            .iter()
-            .zip(tile_modes.iter())
-            .map(|(&region, tile_mode)| {
-                av2_lossless_predictive_tile_payload_for_mode(
-                    region,
-                    tile_mode,
-                    profile,
-                    geometry,
-                    stream_format,
-                    frame,
-                    reference,
-                    palette_ref,
-                )
-            })
-            .collect()
-    };
+    let tile_payloads = tile_workers::map_av2_tile_jobs(tile_layout.tile_count(), |index| {
+        av2_lossless_predictive_tile_payload_for_mode(
+            tile_layout.regions[index],
+            &tile_modes[index],
+            profile,
+            geometry,
+            stream_format,
+            frame,
+            reference,
+            palette_ref,
+        )
+    });
 
     let mut payload = av2_mvp_regular_inter_header_payload(
         &tile_layout,

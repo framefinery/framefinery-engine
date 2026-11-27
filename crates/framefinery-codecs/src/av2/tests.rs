@@ -958,7 +958,7 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
         current[(8 * geometry.width + 8) * bytes_per_sample] = 112;
         let (_, reconstructed) =
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                geometry, format, &current, &reference, 1,
+                geometry, format, false, &current, &reference, 1,
             )
             .expect("changed coded two-column YUV420 frame should use colocated inter");
         assert_eq!(reconstructed, current);
@@ -970,11 +970,40 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
         assert_eq!(cropped.coded(), geometry);
         assert!(
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                cropped, format, &current, &reference, 1,
+                cropped, format, false, &current, &reference, 1,
             )
             .is_none()
         );
     }
+}
+
+#[test]
+fn av2_four_column_yuv444_colocated_inter_keeps_rgb_guard() {
+    let pixel_format: PixelFormat = "yuv444p8".parse().expect("valid YUV444 8-bit format");
+    let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");
+    let geometry = Av2VideoGeometry {
+        width: 1920,
+        height: 64,
+    };
+    let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry);
+    assert_eq!((layout.cols, layout.rows), (4, 1));
+    assert!(!layout.has_lossless_regular_inter_wide_tile());
+
+    let reference = vec![88; Picture::expected_len(geometry.width, geometry.height, pixel_format)];
+    let mut current = reference.clone();
+    current[8 * geometry.width + 8] = 112;
+    let (_, reconstructed) =
+        av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+            geometry, format, false, &current, &reference, 1,
+        )
+        .expect("coded four-column YUV444 frame should use colocated inter");
+    assert_eq!(reconstructed, current);
+    assert!(
+        av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+            geometry, format, true, &current, &reference, 1,
+        )
+        .is_none()
+    );
 }
 
 #[test]

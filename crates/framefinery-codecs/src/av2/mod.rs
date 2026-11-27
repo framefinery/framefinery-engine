@@ -33,6 +33,7 @@ mod stats;
 #[path = "bitstream/syntax.rs"]
 mod syntax;
 mod tile;
+mod tile_workers;
 
 #[cfg(any(test, feature = "bench-internals"))]
 use ibc::Av2LocalIbcStats;
