@@ -889,13 +889,16 @@ fn choose_lossless_inter_partition(
     block_size: Av2MvpBlockSize,
     visible_rows_mi: usize,
     visible_cols_mi: usize,
+    chroma_format: Av2ChromaFormat,
     block_modes: &Av2LosslessInterTileBlockModes,
 ) -> Av2MvpPartition {
     if !block_size.is_partition_point() {
         return Av2MvpPartition::None;
     }
 
-    let allowed = representable_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+    let allowed =
+        representable_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi)
+            .for_lossless_inter_chroma(block_size, chroma_format);
     if let Some(forced) =
         forced_boundary_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi)
     {
@@ -935,8 +938,19 @@ fn choose_lossless_inter_partition(
         }
     }
 
-    best.map(|(_, partition)| partition)
-        .unwrap_or_else(|| choose_8x8_leaf_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi))
+    best.map(|(_, partition)| partition).unwrap_or_else(|| {
+        let fixed =
+            choose_8x8_leaf_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+        if chroma_format != Av2ChromaFormat::Yuv422 || allowed.contains(fixed) {
+            fixed
+        } else if allowed.horz {
+            Av2MvpPartition::Horz
+        } else if allowed.vert {
+            Av2MvpPartition::Vert
+        } else {
+            Av2MvpPartition::None
+        }
+    })
 }
 
 fn lossless_inter_partition_homogeneous_area(

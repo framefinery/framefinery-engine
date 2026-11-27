@@ -245,11 +245,15 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         return None;
     }
     let wide_tile = tile_layout.has_lossless_regular_inter_wide_tile();
-    let colocated_layout =
-        (tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile);
+    let colocated_layout = match stream_format.chroma_format {
+        Av2ChromaFormat::Yuv420 => {
+            (tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile)
+        }
+        Av2ChromaFormat::Yuv422 => tile_layout.cols == 4 && !wide_tile,
+        _ => false,
+    };
     let colocated_only = colocated_layout
         && visible_geometry.is_coded()
-        && stream_format.chroma_format == Av2ChromaFormat::Yuv420
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
     if (tile_layout.has_four_or_more_tile_columns() || wide_tile) && !colocated_only {

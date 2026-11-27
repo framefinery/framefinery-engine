@@ -100,7 +100,15 @@ mod tests {
         wide_modes[13] = Av2LosslessInterBlockMode::ZeroMvResidual;
         let wide_modes = Av2LosslessInterTileBlockModes::new(8, 2, wide_modes);
         assert_eq!(
-            choose_lossless_inter_partition(0, 0, wide, 4, 16, &wide_modes),
+            choose_lossless_inter_partition(
+                0,
+                0,
+                wide,
+                4,
+                16,
+                Av2ChromaFormat::Yuv420,
+                &wide_modes
+            ),
             Av2MvpPartition::Vert,
         );
 
@@ -110,9 +118,60 @@ mod tests {
         tall_modes[11] = Av2LosslessInterBlockMode::ZeroMvResidual;
         let tall_modes = Av2LosslessInterTileBlockModes::new(2, 8, tall_modes);
         assert_eq!(
-            choose_lossless_inter_partition(0, 0, tall, 16, 4, &tall_modes),
+            choose_lossless_inter_partition(
+                0,
+                0,
+                tall,
+                16,
+                4,
+                Av2ChromaFormat::Yuv420,
+                &tall_modes
+            ),
             Av2MvpPartition::Horz,
         );
+    }
+
+    #[test]
+    fn av2_shared_tree_422_infers_direction_when_vert_would_create_4x64_chroma() {
+        let region = Av2TileRegion {
+            origin_x: 0,
+            origin_y: 0,
+            width: 64,
+            height: 64,
+        };
+        let block_modes = Av2LosslessInterTileBlockModes::new(
+            8,
+            8,
+            vec![Av2LosslessInterBlockMode::ZeroMv; 64],
+        );
+        for format in [
+            Av2ChromaFormat::Yuv422,
+            Av2ChromaFormat::Yuv420,
+            Av2ChromaFormat::Yuv444,
+        ] {
+            let mut plan = Av2Black444TilePlan::for_region_with_inter_partition_modes(
+                region,
+                Av2Black444MvpProfile::current(),
+                format,
+                &block_modes,
+            );
+            plan.decisions = vec![Av2TileDecision {
+                kind: Av2TileDecisionKind::Partition(Av2MvpPartition::Horz),
+                row: 0,
+                col: 0,
+                block_size: Av2MvpBlockSize::new(16, 64),
+            }];
+            let mut writer = Av2EntropyWriter::with_cdf_updates_and_fields(false, true);
+            plan.write_lossless_mixed_inter_entropy(&mut writer, 1, &block_modes);
+            let payload = writer.finish();
+            let fields: Vec<_> = payload.fields.iter().map(|field| field.name).collect();
+            let expected = if format == Av2ChromaFormat::Yuv422 {
+                &["tile.partition.do_split"][..]
+            } else {
+                &["tile.partition.do_split", "tile.partition.rect_type"][..]
+            };
+            assert_eq!(fields, expected, "shared-tree direction for {format:?}");
+        }
     }
 
     #[test]

@@ -163,14 +163,15 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
 ## Current blockers and next experiments
 
 - AV2 lossless regular inter supports a colocated-only profile for planar
-  YUV420 at 8 and 10 bits when the visible and coded dimensions match and the
+  YUV420 and YUV422 at 8 and 10 bits when the visible and coded dimensions match and the
   layout has one or two tile rows. It covers four columns with tiles at most
-  512 pixels wide and two columns with a tile wider than 512 pixels. Exact
+  512 pixels wide in both formats. YUV420 also supports two columns with a
+  tile wider than 512 pixels. Exact
   colocated blocks can skip at zero motion. Changed blocks use the existing
   residual or intra coding path. The guarded layouts fall back to closed-loop
   keys when the profile is ineligible or colocated prediction finds no usable
   inter tile. Four-column layouts with a tile wider than 512 pixels, padded
-  or cropped guarded inputs, and guarded YUV422, YUV444, and RGB use that
+  or cropped guarded inputs, and guarded YUV444 and RGB use that
   fallback. The colocated profile does not use NEWMV. The existing motion
   path for narrow tiles in two-column layouts, repeat handling, and GOP
   resets retain their behavior.

@@ -1,4 +1,30 @@
 impl Av2Black444TilePlan {
+    fn write_lossless_inter_partition(
+        &self,
+        writer: &mut Av2EntropyWriter,
+        decision: Av2TileDecision,
+        partition: Av2MvpPartition,
+        context: &Av2PartitionContext,
+    ) {
+        let allowed = signaled_partitions(
+            decision.row,
+            decision.col,
+            decision.block_size,
+            self.visible_rows_mi,
+            self.visible_cols_mi,
+        )
+        .for_lossless_inter_chroma(decision.block_size, self.chroma_format);
+        write_partition_with_allowed(
+            writer,
+            decision,
+            partition,
+            context,
+            self.visible_rows_mi,
+            self.visible_cols_mi,
+            allowed,
+        );
+    }
+
     fn write_lossless_mixed_inter_intra_entropy(
         &self,
         writer: &mut Av2EntropyWriter,
@@ -30,13 +56,11 @@ impl Av2Black444TilePlan {
             match decision.kind {
                 Av2TileDecisionKind::Partition(partition) => {
                     active_inter_leaf = None;
-                    write_partition(
+                    self.write_lossless_inter_partition(
                         writer,
                         *decision,
                         partition,
                         &partition_context,
-                        self.visible_rows_mi,
-                        self.visible_cols_mi,
                     );
                     if partition == Av2MvpPartition::None {
                         match block_modes.mode_for_decision(*decision) {
@@ -782,13 +806,11 @@ impl Av2Black444TilePlan {
         for decision in &self.decisions {
             match decision.kind {
                 Av2TileDecisionKind::Partition(partition) => {
-                    write_partition(
+                    self.write_lossless_inter_partition(
                         writer,
                         *decision,
                         partition,
                         &partition_context,
-                        self.visible_rows_mi,
-                        self.visible_cols_mi,
                     );
                     if partition == Av2MvpPartition::None {
                         match block_modes.mode_for_decision(*decision) {

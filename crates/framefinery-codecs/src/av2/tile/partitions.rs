@@ -206,6 +206,26 @@ struct Av2AllowedPartitions {
 }
 
 impl Av2AllowedPartitions {
+    fn for_lossless_inter_chroma(
+        mut self,
+        block_size: Av2MvpBlockSize,
+        chroma_format: Av2ChromaFormat,
+    ) -> Self {
+        // In 4:2:2 the shared tree must also have a valid chroma shape.
+        // The chroma reference groups sub-8-wide luma blocks at a minimum
+        // chroma width of four samples. The shared tree only reaches 64x64.
+        if chroma_format == Av2ChromaFormat::Yuv422 {
+            let chroma_shape_is_valid = |partition| {
+                block_size
+                    .subsize_dims(partition)
+                    .is_some_and(|(width, height)| height <= (width / 2).max(4) * 8)
+            };
+            self.horz &= chroma_shape_is_valid(Av2MvpPartition::Horz);
+            self.vert &= chroma_shape_is_valid(Av2MvpPartition::Vert);
+        }
+        self
+    }
+
     fn contains(self, partition: Av2MvpPartition) -> bool {
         match partition {
             Av2MvpPartition::None => self.none,
@@ -354,6 +374,26 @@ fn write_partition(
         visible_rows_mi,
         visible_cols_mi,
     );
+    write_partition_with_allowed(
+        writer,
+        decision,
+        partition,
+        partition_context,
+        visible_rows_mi,
+        visible_cols_mi,
+        allowed,
+    );
+}
+
+fn write_partition_with_allowed(
+    writer: &mut Av2EntropyWriter,
+    decision: Av2TileDecision,
+    partition: Av2MvpPartition,
+    partition_context: &Av2PartitionContext,
+    visible_rows_mi: usize,
+    visible_cols_mi: usize,
+    allowed: Av2AllowedPartitions,
+) {
     if forced_boundary_partition(
         decision.row,
         decision.col,
