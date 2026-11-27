@@ -437,7 +437,7 @@ fn av2_lossless_subsampled_predictive_key_bitstream_and_reconstruction_for_frame
 fn av2_lossless_regular_inter_tiles_frame(
     visible_geometry: Av2VideoGeometry,
     stream_format: Av2StreamFormat,
-    rgb_identity: bool,
+    input_format: PixelFormat,
     frame: &[u8],
     reference: &[u8],
     order_hint: u16,
@@ -445,7 +445,7 @@ fn av2_lossless_regular_inter_tiles_frame(
     av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
         visible_geometry,
         stream_format,
-        rgb_identity,
+        input_format,
         frame,
         reference,
         order_hint,

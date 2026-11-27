@@ -958,7 +958,7 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
         current[(8 * geometry.width + 8) * bytes_per_sample] = 112;
         let (_, reconstructed) =
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                geometry, format, false, &current, &reference, 1,
+                geometry, format, pixel_format, &current, &reference, 1,
             )
             .expect("changed coded two-column YUV420 frame should use colocated inter");
         assert_eq!(reconstructed, current);
@@ -970,7 +970,7 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
         assert_eq!(cropped.coded(), geometry);
         assert!(
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                cropped, format, false, &current, &reference, 1,
+                cropped, format, pixel_format, &current, &reference, 1,
             )
             .is_none()
         );
@@ -994,13 +994,13 @@ fn av2_four_column_yuv444_colocated_inter_keeps_rgb_guard() {
     current[8 * geometry.width + 8] = 112;
     let (_, reconstructed) =
         av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-            geometry, format, false, &current, &reference, 1,
+            geometry, format, pixel_format, &current, &reference, 1,
         )
         .expect("coded four-column YUV444 frame should use colocated inter");
     assert_eq!(reconstructed, current);
     assert!(
         av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-            geometry, format, true, &current, &reference, 1,
+            geometry, format, PixelFormat::Rgb24, &current, &reference, 1,
         )
         .is_none()
     );
@@ -2193,4 +2193,66 @@ fn supported_black_444_geometries() -> Vec<Av2VideoGeometry> {
         }
     }
     geometries
+}
+
+#[test]
+fn av2_planar_gbr_four_columns_admit_only_uncropped_lossless_inter() {
+    for (width, format, expect_inter) in [
+        (2560, PixelFormat::Gbrp8, true),
+        (2558, PixelFormat::Gbrp8, false),
+        (2560, PixelFormat::Rgb24, false),
+    ] {
+        let geometry = Av2VideoGeometry { width, height: 72 };
+        let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry.coded());
+        assert_eq!((layout.cols, layout.rows), (4, 1));
+        assert!(layout.has_lossless_regular_inter_wide_tile());
+
+        let frame_len = Picture::expected_len(width, geometry.height, format);
+        let mut source = vec![88; frame_len * 2];
+        source[frame_len + width * 15 + 12] = 112;
+        let mut input = source.as_slice();
+        let mut output = Vec::new();
+        let mut reconstruction = Vec::new();
+        let mut frame_sizes = Vec::new();
+        let mut metrics = |metrics: Av2EncodeFrameMetrics<'_>| {
+            frame_sizes.push(metrics.bitstream_bytes);
+        };
+        av2_encode_fixed_black_444_with_options_and_frame_metrics(
+            &mut input,
+            &mut output,
+            Some(&mut reconstruction),
+            Av2EncodeRequest {
+                params: Av2EncodeParams { frames: 2 },
+                geometry,
+                format,
+            },
+            Av2EncodeOptions {
+                lossless: true,
+                qp: None,
+                gop: crate::settings::GopMode::Infinite,
+            },
+            Some(&mut metrics),
+        )
+        .expect("valid planar GBR or packed RGB input");
+        assert_eq!(reconstruction, source);
+        assert_eq!(frame_sizes.len(), 2);
+        let mut second = &output[frame_sizes[0]..];
+        let mut inter = false;
+        while !second.is_empty() {
+            let mut payload_len = 0;
+            let mut prefix_len = 0;
+            for &byte in second {
+                payload_len |= usize::from(byte & 0x7f) << (prefix_len * 7);
+                prefix_len += 1;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            assert!(payload_len > 0 && prefix_len + payload_len <= second.len());
+            let obu_type = (second[prefix_len] >> 2) & 31;
+            inter |= obu_type == Av2ObuType::RegularTileGroup as u8;
+            second = &second[prefix_len + payload_len..];
+        }
+        assert_eq!(inter, expect_inter, "regular inter policy for {format:?} at width {width}");
+    }
 }

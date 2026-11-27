@@ -224,7 +224,7 @@ impl Av2StreamEncoder {
                             let result = av2_lossless_regular_inter_tiles_frame(
                                 visible_geometry,
                                 stream_format,
-                                rgb_identity,
+                                request.format,
                                 frame,
                                 reference,
                                 order_hint,
