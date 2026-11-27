@@ -221,6 +221,7 @@ fn av2_lossy_subsampled_zero_mv_inter_tiles_bitstream_and_reconstruction_for_fra
 fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
     visible_geometry: Av2VideoGeometry,
     stream_format: Av2StreamFormat,
+    rgb_identity: bool,
     frame: &[u8],
     reference: &[u8],
     order_hint: u16,
@@ -250,6 +251,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
             (tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile)
         }
         Av2ChromaFormat::Yuv422 => tile_layout.cols == 4 && !wide_tile,
+        Av2ChromaFormat::Yuv444 if !rgb_identity => tile_layout.cols == 4 && !wide_tile,
         _ => false,
     };
     let colocated_only = colocated_layout
