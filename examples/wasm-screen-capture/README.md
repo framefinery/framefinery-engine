@@ -13,7 +13,10 @@ is delayed instead of queuing raw frames in memory. Before copying a WASM output
 step, the page waits until that entire step fits within an 8 MiB WebSocket send
 budget. An oversized step or a wait exceeding ten seconds aborts the capture.
 The receiver checks the same 8 MiB bound on each message, including all of its
-fragments, before reading the frame body that would exceed it.
+fragments, before reading the frame body that would exceed it. The browser
+waits up to ten seconds for each server acknowledgement: start before encoding
+and finish before reporting a saved recording. A timeout or disconnect releases
+the capture resources and lets the user start another recording.
 
 The local Python server exposes `/stream` as a dependency-free WebSocket
 receiver and writes binary messages to a `.part` file as they arrive. When the

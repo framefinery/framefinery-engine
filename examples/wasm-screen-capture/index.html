@@ -162,6 +162,7 @@
       const decoder = new TextDecoder();
       const uploadBudgetBytes = 8 * 1024 * 1024;
       const uploadWaitMs = 10000;
+      const acknowledgementWaitMs = 10000;
       let wasm;
       let memory;
       let stream;
@@ -219,6 +220,11 @@
       }
 
       function stopStream() {
+        if (video) {
+          video.pause();
+          video.srcObject = null;
+          video = undefined;
+        }
         if (stream) {
           stream.getTracks().forEach((track) => track.stop());
           stream = undefined;
@@ -262,87 +268,88 @@
         return `${protocol}//${window.location.host}/stream?${params}`;
       }
 
-      function openEncodedStream(metadata) {
-        return new Promise((resolve, reject) => {
-          const socket = new WebSocket(streamUrl(metadata));
-          let opened = false;
-          let finishedSettled = false;
-          let resolveFinished;
-          let rejectFinished;
-          const upload = {
-            socket,
-            bytesSent: 0,
-            finalMessage: undefined,
-            error: undefined,
-            aborted: false,
-            finished: new Promise((finishResolve, finishReject) => {
-              resolveFinished = finishResolve;
-              rejectFinished = finishReject;
-            }),
-          };
+      async function waitForAcknowledgement(acknowledgement, phase) {
+        let timer;
+        try {
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`timed out waiting for server ${phase} acknowledgement`)),
+              acknowledgementWaitMs,
+            );
+          });
+          return await Promise.race([acknowledgement, deadline]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
 
-          socket.binaryType = "arraybuffer";
-          upload.finished.catch(() => {});
-
-          socket.addEventListener(
-            "open",
-            () => {
-              opened = true;
-              resolve(upload);
-            },
-            { once: true },
-          );
-          socket.addEventListener("message", (event) => {
-            if (typeof event.data !== "string") {
-              return;
-            }
-            const message = JSON.parse(event.data);
-            if (message.type === "started") {
-              log(`streaming encoded chunks to ${message.path}`);
-              return;
-            }
-            if (message.type === "finished") {
-              upload.finalMessage = message;
-              if (!finishedSettled) {
-                finishedSettled = true;
-                resolveFinished(message);
-              }
-              return;
-            }
-            if (message.type === "error") {
-              const error = new Error(message.message || "server stream failed");
-              upload.error = error;
-              if (!finishedSettled) {
-                finishedSettled = true;
-                rejectFinished(error);
-              }
-              return;
-            }
-            log(`ignored stream message: ${event.data}`);
-          });
-          socket.addEventListener("error", () => {
-            const error = new Error("stream socket error");
-            upload.error = error;
-            if (!opened) {
-              reject(error);
-            }
-            if (!finishedSettled && !upload.aborted) {
-              finishedSettled = true;
-              rejectFinished(error);
-            }
-          });
-          socket.addEventListener("close", () => {
-            if (!opened) {
-              reject(new Error("stream socket closed before opening"));
-            }
-            if (!finishedSettled && !upload.aborted) {
-              const error = new Error("stream socket closed before the server confirmed the capture");
-              upload.error = error;
-              finishedSettled = true;
-              rejectFinished(error);
-            }
-          });
+      async function openEncodedStream(metadata) {
+        const socket = new WebSocket(streamUrl(metadata));
+        let resolveStarted;
+        let rejectStarted;
+        let resolveFinished;
+        let rejectFinished;
+        const started = new Promise((resolve, reject) => {
+          resolveStarted = resolve;
+          rejectStarted = reject;
         });
+        const upload = {
+          socket,
+          bytesSent: 0,
+          error: undefined,
+          aborted: false,
+          finished: new Promise((resolve, reject) => {
+            resolveFinished = resolve;
+            rejectFinished = reject;
+          }),
+        };
+        upload.finished.catch(() => {});
+
+        function fail(error) {
+          if (!upload.aborted) {
+            upload.error = error;
+            rejectStarted(error);
+            rejectFinished(error);
+          }
+        }
+
+        socket.addEventListener("message", (event) => {
+          try {
+            const message = JSON.parse(event.data);
+            if (message.type === "started" && typeof message.path === "string") {
+              resolveStarted();
+              log(`streaming encoded chunks to ${message.path}`);
+            } else if (message.type === "finished") {
+              const expected = upload.expectedFinish;
+              if (!expected || message.frames !== expected.frames || message.bytes !== expected.bytes
+                  || typeof message.path !== "string") {
+                throw new Error("server finish acknowledgement does not match the capture");
+              }
+              resolveFinished(message);
+            } else if (message.type === "error") {
+              throw new Error(message.message || "server stream failed");
+            } else {
+              throw new Error("unexpected server stream acknowledgement");
+            }
+          } catch (error) {
+            fail(error);
+          }
+        });
+        socket.addEventListener("error", () => fail(new Error("stream socket error")));
+        socket.addEventListener("close", () => {
+          fail(new Error("stream socket closed before the server confirmed the capture"));
+        });
+
+        try {
+          await waitForAcknowledgement(started, "start");
+          if (upload.error) {
+            throw upload.error;
+          }
+          return upload;
+        } catch (error) {
+          abortEncodedStream(upload);
+          throw error;
+        }
       }
 
       async function waitForUploadCapacity(upload, bytes) {
@@ -397,10 +404,12 @@
         if (upload.socket.readyState !== WebSocket.OPEN) {
           throw new Error("stream socket closed before finish");
         }
-        const message = JSON.stringify({ type: "finish", frames, bytes: upload.bytesSent });
+        const outcome = { frames, bytes: upload.bytesSent };
+        const message = JSON.stringify({ type: "finish", ...outcome });
         await waitForUploadCapacity(upload, message.length);
+        upload.expectedFinish = outcome;
         upload.socket.send(message);
-        const result = await upload.finished;
+        const result = await waitForAcknowledgement(upload.finished, "finish");
         if (upload.socket.readyState === WebSocket.OPEN) {
           upload.socket.close(1000, "finished");
         }
