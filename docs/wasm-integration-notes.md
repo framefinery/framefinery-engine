@@ -198,9 +198,9 @@ That makes the browser package a direct encoder SDK instead of a CLI emulator.
    public AV2/VVC encoder structs are not the frontend boundary.
 2. Preserve the shared per-codec operation already used by native CLI/source
    and owned-frame callers. Do not introduce another encoding path in WASM.
-3. Replace the demo wrapper's fresh encoder per frame with one persistent
-   session, including explicit finalize, error and drop behavior. Its current
-   cumulative output retention is also an open implementation gap.
+3. The demo wrapper uses one persistent session per configuration and holds one
+   pending output step. The browser copies and drains each step and flushes the
+   session before finishing the recording. Abort releases the session and output.
 4. Drain each complete returned step through the WASM ABI and bound browser and
    transport queues before scheduling more input. Keep intentional server-side
    file recording separate from internal output history. Verify real WASM

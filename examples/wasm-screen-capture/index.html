@@ -359,23 +359,24 @@
         }
       }
 
-      async function streamLastEncodedOutput(upload) {
+      async function streamPendingOutput(upload) {
         if (!upload || upload.socket.readyState !== WebSocket.OPEN) {
           throw new Error("encoded stream is not open");
         }
         if (upload.error) {
           throw upload.error;
         }
-        const len = wasm.ff_wasm_last_output_len();
+        const len = wasm.ff_wasm_output_len();
         if (len === 0) {
           return 0;
         }
-        const ptr = wasm.ff_wasm_last_output_ptr();
+        const ptr = wasm.ff_wasm_output_ptr();
         if (!ptr) {
           throw new Error("WASM reported last encoded output bytes without a pointer");
         }
         const chunk = new Uint8Array(memory.buffer, ptr, len).slice();
         upload.socket.send(chunk);
+        wasm.ff_wasm_drain_output();
         upload.bytesSent += chunk.byteLength;
         await waitForUploadBuffer(upload);
         return chunk.byteLength;
@@ -421,7 +422,6 @@
 
         els.preview.width = width;
         els.preview.height = height;
-        check(wasm.ff_wasm_configure(codecId(), width, height, maxFrames, lossless, qp, gop));
 
         stream = await navigator.mediaDevices.getDisplayMedia({
           video: { frameRate: maxFps },
@@ -448,7 +448,9 @@
             maxFrames,
             maxFps,
           });
+          check(wasm.ff_wasm_configure(codecId(), width, height, maxFrames, lossless, qp, gop));
         } catch (error) {
+          abortEncodedStream(upload);
           stopStream();
           throw error;
         }
@@ -465,6 +467,9 @@
           .getVideoTracks()
           .forEach((track) =>
             track.addEventListener("ended", () => {
+              if (session !== activeSession) {
+                return;
+              }
               stopCapture().catch((error) => log(`error: ${error.message}`));
             }),
           );
@@ -476,7 +481,9 @@
         context.imageSmoothingEnabled = false;
         const frameIntervalMs = Math.max(1, 1000 / maxFps);
         captureLoop(session, context, crop, maxFrames, frameIntervalMs).catch((error) => {
-          stopCapture(false).catch((stopError) => log(`stop failed: ${stopError.message}`));
+          if (session === activeSession) {
+            stopCapture(false).catch((stopError) => log(`stop failed: ${stopError.message}`));
+          }
           log(`stream failed: ${error.message}`);
         });
       }
@@ -519,7 +526,7 @@
             check(wasm.ff_wasm_encode_frame());
             const encodeMs = performance.now() - encodeStartMs;
             totalEncodeMs += encodeMs;
-            await streamLastEncodedOutput(activeUpload);
+            await streamPendingOutput(activeUpload);
             maybeLogProgress(maxFrames, encodeMs);
           } catch (error) {
             throw error;
@@ -562,29 +569,45 @@
         activeSession += 1;
         stopStream();
         activeUpload = undefined;
-        els.start.disabled = false;
         els.stop.disabled = true;
 
-        if (!upload) {
+        try {
+          if (!upload) {
+            abortEncodedStream(uploadStream);
+            return;
+          }
+          check(wasm.ff_wasm_flush());
+          if (wasm.ff_wasm_output_len() > 0) {
+            await streamPendingOutput(uploadStream);
+          }
+
+          const frames = wasm.ff_wasm_encoded_frames();
+          const wallMs = Math.max(1, performance.now() - captureStartMs);
+          const wallFps = (frames * 1000) / wallMs;
+          const encodeFps = totalEncodeMs > 0 ? (frames * 1000) / totalEncodeMs : 0;
+          const psnr = wasm.ff_wasm_psnr_all();
+          log(
+            `finishing ${frames} frame(s), sent=${uploadStream ? uploadStream.bytesSent : 0} byte(s), wall=${wallFps.toFixed(2)} fps, encode=${encodeFps.toFixed(2)} fps, encode-time=${totalEncodeMs.toFixed(1)} ms, psnr=${formatPsnr(psnr)}`,
+          );
+
+          const result = await finishEncodedStream(uploadStream, frames);
+          log(`saved ${result.bytes} byte(s) to ${result.path}`);
+        } catch (error) {
           abortEncodedStream(uploadStream);
-          return;
+          throw error;
+        } finally {
+          wasm.ff_wasm_abort();
+          els.start.disabled = false;
         }
-
-        const frames = wasm.ff_wasm_encoded_frames();
-        const wallMs = Math.max(1, performance.now() - captureStartMs);
-        const wallFps = (frames * 1000) / wallMs;
-        const encodeFps = totalEncodeMs > 0 ? (frames * 1000) / totalEncodeMs : 0;
-        const psnr = wasm.ff_wasm_psnr_all();
-        log(
-          `finishing ${frames} frame(s), sent=${uploadStream ? uploadStream.bytesSent : 0} byte(s), wall=${wallFps.toFixed(2)} fps, encode=${encodeFps.toFixed(2)} fps, encode-time=${totalEncodeMs.toFixed(1)} ms, psnr=${formatPsnr(psnr)}`,
-        );
-
-        const result = await finishEncodedStream(uploadStream, frames);
-        log(`saved ${result.bytes} byte(s) to ${result.path}`);
       }
 
       els.start.addEventListener("click", () => {
-        startCapture().catch((error) => log(`error: ${error.message}`));
+        els.start.disabled = true;
+        startCapture().catch((error) => {
+          stopStream();
+          els.start.disabled = false;
+          log(`error: ${error.message}`);
+        });
       });
       els.stop.addEventListener("click", () => {
         stopCapture().catch((error) => log(`error: ${error.message}`));

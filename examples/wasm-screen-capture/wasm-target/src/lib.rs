@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use framefinery::{encoder, Frame, FrameInfo, PixelFormat, VideoEncodeOutput};
+use framefinery::{encoder, Frame, FrameInfo, PixelFormat, VideoEncodeOutput, VideoEncoderSession};
 
 const STATUS_OK: i32 = 0;
 const STATUS_ERROR: i32 = -1;
@@ -15,24 +15,11 @@ thread_local! {
 
 #[derive(Default)]
 struct WasmState {
-    config: Option<CaptureConfig>,
+    session: Option<Box<dyn VideoEncoderSession>>,
+    finalized: bool,
     input_rgba: Vec<u8>,
-    frame_gbrp: Vec<u8>,
-    last_output: Vec<u8>,
-    output: Vec<u8>,
+    pending_output: Vec<u8>,
     stats: EncodeStats,
-}
-
-#[derive(Clone, Copy)]
-struct CaptureConfig {
-    codec: WasmCodec,
-    width: usize,
-    height: usize,
-    rgba_frame_len: usize,
-    max_frames: usize,
-    lossless: bool,
-    qp: u8,
-    gop: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -137,37 +124,36 @@ pub extern "C" fn ff_wasm_encode_frame() -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn ff_wasm_flush() -> i32 {
+    run_status(flush)
+}
+
+#[no_mangle]
+pub extern "C" fn ff_wasm_abort() {
+    STATE.with(|state| *state.borrow_mut() = WasmState::default());
+    clear_error();
+}
+
+#[no_mangle]
 pub extern "C" fn ff_wasm_output_ptr() -> u32 {
     STATE.with(|state| {
         let state = state.borrow();
-        if state.output.is_empty() {
+        if state.pending_output.is_empty() {
             0
         } else {
-            state.output.as_ptr() as u32
+            state.pending_output.as_ptr() as u32
         }
     })
-}
-
-#[no_mangle]
-pub extern "C" fn ff_wasm_last_output_ptr() -> u32 {
-    STATE.with(|state| {
-        let state = state.borrow();
-        if state.last_output.is_empty() {
-            0
-        } else {
-            state.last_output.as_ptr() as u32
-        }
-    })
-}
-
-#[no_mangle]
-pub extern "C" fn ff_wasm_last_output_len() -> u32 {
-    STATE.with(|state| saturating_u32(state.borrow().last_output.len()))
 }
 
 #[no_mangle]
 pub extern "C" fn ff_wasm_output_len() -> u32 {
-    STATE.with(|state| saturating_u32(state.borrow().output.len()))
+    STATE.with(|state| saturating_u32(state.borrow().pending_output.len()))
+}
+
+#[no_mangle]
+pub extern "C" fn ff_wasm_drain_output() {
+    STATE.with(|state| state.borrow_mut().pending_output.clear());
 }
 
 #[no_mangle]
@@ -222,7 +208,6 @@ fn configure(
     let qp = u8::try_from(qp).map_err(|_| "qp must be in the range 1..255".to_string())?;
     let info = FrameInfo::new(width, height, PixelFormat::Gbrp8).map_err(|err| err.to_string())?;
     let rgba_frame_len = checked_frame_len(width, height, 4)?;
-    let gbrp_frame_len = checked_frame_len(width, height, 3)?;
 
     let builder = encoder(codec.as_str())
         .map_err(|err| err.to_string())?
@@ -236,92 +221,83 @@ fn configure(
     } else {
         builder.qp(qp).map_err(|err| err.to_string())?
     };
-    builder.into_config().map_err(|err| err.to_string())?;
-
     STATE.with(|state| {
         let mut state = state.borrow_mut();
-        state.config = Some(CaptureConfig {
-            codec,
-            width,
-            height,
-            rgba_frame_len,
-            max_frames,
-            lossless,
-            qp,
-            gop,
-        });
-        state.input_rgba.clear();
-        state.input_rgba.resize(rgba_frame_len, 0);
-        state.frame_gbrp.clear();
-        state.frame_gbrp.resize(gbrp_frame_len, 0);
-        state.last_output.clear();
-        state.output.clear();
-        state.stats = EncodeStats::default();
-    });
-    Ok(())
+        state.require_drained()?;
+        let session = builder.build().map_err(|err| err.to_string())?;
+        *state = WasmState {
+            session: Some(session),
+            input_rgba: vec![0; rgba_frame_len],
+            ..WasmState::default()
+        };
+        Ok(())
+    })
 }
 
 fn encode_frame_from_rgba() -> WasmResult<()> {
-    let (config, frame_data) = STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        let config = state
-            .config
-            .ok_or_else(|| "WASM encoder is not configured".to_string())?;
-        if state.stats.frames >= config.max_frames {
-            return Err(format!(
-                "encoder already accepted {} frame(s), max is {}",
-                state.stats.frames, config.max_frames
-            ));
-        }
-        if state.input_rgba.len() != config.rgba_frame_len {
-            return Err("input RGBA buffer length does not match the configured frame".to_string());
-        }
-
-        let WasmState {
-            input_rgba,
-            frame_gbrp,
-            ..
-        } = &mut *state;
-        rgba_to_gbrp8(input_rgba, frame_gbrp, config.width * config.height);
-        Ok::<_, String>((config, frame_gbrp.clone()))
-    })?;
-
-    let info = FrameInfo::new(config.width, config.height, PixelFormat::Gbrp8)
-        .map_err(|err| err.to_string())?;
-    let builder = encoder(config.codec.as_str())
-        .map_err(|err| err.to_string())?
-        .input(info)
-        .frame_limit(1)
-        .metrics_only()
-        .gop(config.gop)
-        .map_err(|err| err.to_string())?;
-    let builder = if config.lossless {
-        builder.lossless()
-    } else {
-        builder.qp(config.qp).map_err(|err| err.to_string())?
-    };
-
-    let frame = Frame::new(info, frame_data).map_err(|err| err.to_string())?;
-    let frame_output = builder.encode_frame(frame).map_err(|err| err.to_string())?;
-
     STATE.with(|state| {
         let mut state = state.borrow_mut();
-        append_encode_output(&mut state, frame_output);
-    });
-    Ok(())
+        state.require_drained()?;
+        if state.finalized {
+            return Err("WASM encoder is finalized".to_string());
+        }
+        let WasmState {
+            session,
+            input_rgba,
+            ..
+        } = &mut *state;
+        let session = session
+            .as_mut()
+            .ok_or_else(|| "WASM encoder is not configured".to_string())?;
+        let info = session.config().input;
+        let mut gbrp = vec![0; info.expected_len()];
+        rgba_to_gbrp8(input_rgba, &mut gbrp, info.width * info.height);
+        let frame = Frame::new(info, gbrp).map_err(|err| err.to_string())?;
+        let output = session.encode_frame(frame).map_err(|err| err.to_string())?;
+        state.stats.frames += 1;
+        append_encode_output(&mut state, output);
+        Ok(())
+    })
+}
+
+fn flush() -> WasmResult<()> {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.require_drained()?;
+        if state.finalized {
+            return Ok(());
+        }
+        let session = state
+            .session
+            .as_mut()
+            .ok_or_else(|| "WASM encoder is not configured".to_string())?;
+        let output = session.flush().map_err(|err| err.to_string())?;
+        append_encode_output(&mut state, output);
+        state.session = None;
+        state.input_rgba = Vec::new();
+        state.finalized = true;
+        Ok(())
+    })
+}
+
+impl WasmState {
+    fn require_drained(&self) -> WasmResult<()> {
+        if self.pending_output.is_empty() {
+            Ok(())
+        } else {
+            Err("drain pending WASM encoder output first".to_string())
+        }
+    }
 }
 
 fn append_encode_output(state: &mut WasmState, frame_output: VideoEncodeOutput) {
-    state.last_output.clear();
     for chunk in frame_output.chunks {
-        state.last_output.extend_from_slice(&chunk.data);
+        state.pending_output.extend_from_slice(&chunk.data);
     }
-    let frame_bytes = state.last_output.len();
-    if frame_bytes > 0 {
-        state.output.extend_from_slice(&state.last_output);
-    }
-    state.stats.frames += 1;
-    state.stats.total_bytes += frame_bytes;
+    state.stats.total_bytes = state
+        .stats
+        .total_bytes
+        .saturating_add(state.pending_output.len());
     for metric in frame_output.metrics {
         if let Some(psnr) = metric.psnr {
             let previous_sum = if state.stats.psnr_count == 0 {

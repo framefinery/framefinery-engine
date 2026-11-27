@@ -16,14 +16,23 @@ receiver and writes binary messages to a `.part` file as they arrive. When the
 browser sends the final frame count, the server renames the partial file to the
 normal `screen_capture_<codec>_<frames>f_<timestamp>` filename.
 
-Native AV2/VVC source and owned-frame sessions now share persistent per-codec
-state and emit complete frames incrementally. This demo's WASM wrapper still
-creates a fresh encoder for each frame and retains cumulative encoded output.
-Those wrapper behaviors are open gaps against the
-[API streaming contract](../../docs/api-v0.md#encoder-sessions). The next wrapper
-change must reuse the generic registry/session API, drain each returned step and
-bound transport queues. The current demo does not yet provide one continuous
-predictive stream, and native session tests do not validate browser behavior.
+The WASM target uses one native owned encoder session per capture. Each call
+exposes its complete output through `ff_wasm_output_ptr/len`. Copy that output
+before calling `ff_wasm_drain_output` or the next encode, configure or flush
+call will fail while bytes remain pending. Finalize with `ff_wasm_flush` and
+drain any final output before closing the transport. After that, repeated flush
+calls succeed and encoding fails until configuration. `ff_wasm_abort` releases
+the session and discards any pending output. The encoded byte count is a
+counter. The server retains the intentional file recording.
+
+The Node.js regression runs the compiled WASM and checks multi-frame
+lossless native parity and required decoder output for both codecs:
+
+```sh
+node examples/wasm-screen-capture/test-wasm-session.mjs \
+  path/to/framefinery_wasm_target.wasm path/to/ff path/to/avmdec \
+  path/to/DecoderAppStatic path/to/new-artifact-directory
+```
 
 Build and run:
 
