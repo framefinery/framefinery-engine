@@ -575,7 +575,7 @@ validate-geometry-sweep: build
 				if [ "$$mode" = "lossy" ]; then extra="--force-lossy"; fi; \
 				if [ "$$codec" = "av2" ] && [ "$$mode" = "lossy" ]; then extra="$$extra --setting qp=$(GEOMETRY_SWEEP_AV2_LOSSY_QP)"; fi; \
 				if [ "$$codec" = "vvc" ] && [ "$$mode" = "lossy" ]; then extra="$$extra --setting qp=$(GEOMETRY_SWEEP_VVC_LOSSY_QP)"; fi; \
-				$(PYTHON) scripts/run_validation_set.py --ff "$(abspath $(BUILD_BINARY))" --codec "$$codec" "$$set" --set-dir "$(VALIDATION_SET_DIR)" --vector-dir "$(VALIDATION_OUT_DIR)" --encoded-dir "$(VALIDATION_ENCODED_DIR)" --log-dir "$(VALIDATION_LOG_DIR)" --reference-mode "$(GEOMETRY_SWEEP_REFERENCE_MODE)" --stop-on-fail $$settings $$extra; \
+				$(PYTHON) scripts/run_validation_set.py --ff "$(abspath $(BUILD_BINARY))" --codec "$$codec" "$$set" --set-dir "$(VALIDATION_SET_DIR)" --vector-dir "$(VALIDATION_OUT_DIR)" --encoded-dir "$(VALIDATION_ENCODED_DIR)" --log-dir "$(VALIDATION_LOG_DIR)" --reference-mode "$(GEOMETRY_SWEEP_REFERENCE_MODE)" --stop-on-fail $$settings $$extra || exit $$?; \
 			done; \
 		done; \
 	done
