@@ -12,6 +12,7 @@ import sys
 import time
 
 import ci_validation
+from benchmark_encode_matrix import sha256_file
 import reference_tools
 
 
@@ -24,6 +25,26 @@ def executable(value: str) -> str:
     if path is None:
         raise ValueError(f"required executable is unavailable: {value}")
     return str(Path(path).absolute())
+
+
+def verify_prediction_artifacts(output: Path) -> None:
+    evidence, = (output / "native-sessions").glob("prediction-preservation-*")
+    for codec in ("av2", "vvc"):
+        for bits in (8, 10):
+            source = evidence / f"{codec}-{bits}-source.yuv"
+            digest = sha256_file(source)
+            width = 1024 if codec == "av2" else 128
+            expected_bytes = width * 64 * 3 // 2 * (1 if bits == 8 else 2) * 6
+            if source.stat().st_size != expected_bytes:
+                raise ValueError(f"prediction source differs from six-frame fixture: {source}")
+            for mode in ("predictive", "intra"):
+                row = evidence / f"{codec}-{bits}-{mode}"
+                if (row / "stream.bin").stat().st_size == 0:
+                    raise ValueError(f"empty prediction stream: {row}")
+                for name in ("internal.yuv", "reference.yuv"):
+                    if sha256_file(row / name) != digest:
+                        raise ValueError(f"prediction reconstruction differs from source: {row / name}")
+    print(f"Prediction evidence: {evidence}")
 
 
 def main() -> int:
@@ -86,7 +107,8 @@ def main() -> int:
     checks = [("native-reference-sessions", [
         *cargo, "test", "--locked", "--release", "-j1", "-p", "framefinery-codecs",
         "--features", "av2 vvc", "--test", "av2_reference_streaming", "--test",
-        "vvc_reference_streaming", "--", "--include-ignored", "--test-threads=1",
+        "vvc_reference_streaming", "--test", "prediction_preservation",
+        "--", "--include-ignored", "--test-threads=1",
     ])]
     cli = [(name, command) for name, command in ci_validation.validation_commands(ff, output)
            if name.endswith("-gop3-ci-smoke")]
@@ -110,11 +132,21 @@ def main() -> int:
         print("Chromium demo omitted; supplying --chromium and --chromedriver enables it.")
     status = ci_validation.run_commands(checks, output, env)
     session_log = (output / "native-reference-sessions.log").read_text()
-    for codec in ("av2", "vvc"):
-        test = f"test {codec}_required_reference_decodes_complete_prefixes_before_flush ... ok"
-        if test not in session_log.splitlines():
-            print(f"error: required native open-session test did not pass: {codec}", file=sys.stderr)
+    required_tests = [
+        "av2_required_reference_decodes_complete_prefixes_before_flush",
+        "vvc_required_reference_decodes_complete_prefixes_before_flush",
+        "required_lossless_changed_texture_preserves_prediction_benefit",
+        "prediction_evidence_rejects_omission_corruption_and_all_intra_substitution",
+    ]
+    for test in required_tests:
+        if session_log.splitlines().count(f"test {test} ... ok") != 1:
+            print(f"error: required native test did not pass exactly once: {test}", file=sys.stderr)
             status = 1
+    try:
+        verify_prediction_artifacts(output)
+    except (OSError, ValueError) as error:
+        print(f"error: incomplete required prediction evidence: {error}", file=sys.stderr)
+        status = 1
     print(f"Streaming smoke {'FAIL' if status else 'PASS'}: {output / 'results.json'}")
     return status
 

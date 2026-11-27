@@ -136,8 +136,9 @@ python3 scripts/streaming_smoke.py --output /path/to/validation-output
 ```
 
 The command builds native `ff` and the WASM module in private Cargo target
-directories. It runs the two required native open-session prefix tests and
-the generated CLI smoke for both codecs in lossless and QP24 modes with GOP3.
+directories. It runs both required native open-session prefix tests, the
+required [prediction preservation check](#prediction-preservation-regression),
+and the generated CLI smoke for both codecs in lossless and QP24 modes with GOP3.
 Node executes the compiled WASM and compares lossless bitstreams to native
 `ff`. Both required decoders check every WASM prefix. The tests exercise pending
 output, drain, reconfigure, flush and abort. The output retains build and test
