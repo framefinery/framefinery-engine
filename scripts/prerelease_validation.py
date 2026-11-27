@@ -4,14 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
-import re
 import shlex
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+import benchmark_encode_matrix
+from benchmark_encode_matrix import sha256_file
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -62,9 +65,14 @@ def main() -> int:
     parser.add_argument(
         "--report-only",
         action="store_true",
-        help="regenerate the combined Markdown report from existing logs and matrix reports",
+        help="regenerate Markdown from a completed live run receipt and its verified artifacts",
     )
     args = parser.parse_args()
+    for name in ("ff", "set_dir", "vector_dir", "encoded_dir", "validation_log_dir", "out_dir",
+                 "six_vector_baseline_json"):
+        path = getattr(args, name)
+        if path is not None:
+            setattr(args, name, path.expanduser().resolve())
 
     if not args.ff.exists():
         print(f"error: missing CLI binary: {args.ff}; run make build first", file=sys.stderr)
@@ -75,39 +83,61 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    aomctc_root = Path(args.aomctc_root).expanduser()
+    aomctc_root = Path(args.aomctc_root).expanduser().resolve()
     if not aomctc_root.exists():
         print(f"error: AOMCTC_ROOT does not exist: {aomctc_root}", file=sys.stderr)
         return 2
 
+    args.aomctc_root = str(aomctc_root)
+    # Manifest metadata may be resolved in the coordinator as well as in children.
+    os.environ["AOMCTC_ROOT"] = args.aomctc_root
+
     run_dir = (args.out_dir / args.run_name).resolve()
     run_log_dir = run_dir / "logs"
     matrix_out_dir = run_dir / "encode_matrix"
-    run_log_dir.mkdir(parents=True, exist_ok=True)
-    matrix_out_dir.mkdir(parents=True, exist_ok=True)
-
-    env = os.environ.copy()
-    env["AOMCTC_ROOT"] = str(aomctc_root)
+    expected_commands = validation_commands(args)
+    matrix_name = f"{args.run_name}-six-vectors-full"
+    matrix_path = matrix_out_dir / f"{matrix_name}.json"
+    expected_commands.append(("six-vector-matrix", six_vector_command(args, matrix_out_dir, matrix_name)))
+    receipt = run_dir / "pre-release-validation.json"
 
     if args.report_only:
-        records = existing_records(args, run_log_dir, matrix_out_dir)
-        report = write_report(args, run_dir, records, matrix_out_dir)
-        failed = [record for record in records if record.status != "PASS"]
-        if failed:
-            print(f"\nFAIL: {len(failed)} existing validation artifact(s) are missing or failed")
-            print(f"wrote {relpath(report)}")
+        try:
+            records, matrix = existing_records(args, expected_commands, run_log_dir, matrix_path, receipt)
+            report = write_report(args, run_dir, records, matrix_path, matrix)
+        except (OSError, TypeError, ValueError, KeyError, SystemExit) as error:
+            print(f"error: cannot regenerate pre-release report: {error}", file=sys.stderr)
             return 1
         print("\nOK: pre-release validation report regenerated")
         print(f"wrote {relpath(report)}")
         return 0
 
+    try:
+        run_dir.mkdir(parents=True)
+        run_log_dir.mkdir()
+        matrix_out_dir.mkdir()
+    except FileExistsError:
+        print(f"error: pre-release run directory already exists: {run_dir}", file=sys.stderr)
+        return 1
+    env = os.environ.copy()
+
     records: list[RunRecord] = []
     try:
-        for command_name, command in validation_commands(args):
+        identity = evidence_identity(args)
+        for command_name, command in expected_commands:
             records.append(run_logged(command_name, command, run_log_dir, env))
-        matrix_name = f"{args.run_name}-six-vectors-full"
-        matrix_command = six_vector_command(args, matrix_out_dir, matrix_name)
-        records.append(run_logged("six-vector-matrix", matrix_command, run_log_dir, env))
+        matrix = load_matrix(args, matrix_path)
+        if identity != evidence_identity(args):
+            raise ValueError("run inputs changed during pre-release validation")
+        report = write_report(args, run_dir, records, matrix_path, matrix)
+        receipt.write_text(json.dumps({
+            "run_name": args.run_name,
+            "identity": identity,
+            "steps": [dict(name=record.name, command=record.command, status=record.status,
+                           seconds=record.seconds, log_sha256=sha256_file(record.log))
+                      for record in records],
+            "matrix_sha256": sha256_file(matrix_path),
+        }, allow_nan=False, indent=2) + "\n")
     except subprocess.CalledProcessError as err:
         records.append(
             RunRecord(
@@ -118,11 +148,14 @@ def main() -> int:
                 seconds=err.seconds,  # type: ignore[attr-defined]
             )
         )
-        write_report(args, run_dir, records, matrix_out_dir)
+        write_report(args, run_dir, records, matrix_path, None)
         print(f"\nFAIL: {err.cmd_name}; see {relpath(err.log_path)}", file=sys.stderr)  # type: ignore[attr-defined]
         return err.returncode or 1
 
-    report = write_report(args, run_dir, records, matrix_out_dir)
+    except (OSError, TypeError, ValueError, KeyError, SystemExit) as error:
+        print(f"error: incomplete pre-release validation evidence: {error}", file=sys.stderr)
+        return 1
+
     print(f"\nOK: full pre-release validation completed")
     print(f"wrote {relpath(report)}")
     return 0
@@ -265,9 +298,10 @@ def run_logged(name: str, command: list[str], log_dir: Path, env: dict[str, str]
             bufsize=1,
         )
         assert process.stdout is not None
-        for line in process.stdout:
-            print(line, end="")
-            log.write(line)
+        with process.stdout:
+            for line in process.stdout:
+                print(line, end="")
+                log.write(line)
         returncode = process.wait()
     seconds = time.perf_counter() - start
     if returncode != 0:
@@ -283,7 +317,8 @@ def write_report(
     args: argparse.Namespace,
     run_dir: Path,
     records: list[RunRecord],
-    matrix_out_dir: Path,
+    matrix_path: Path,
+    matrix: dict | None,
 ) -> Path:
     report = run_dir / "pre-release-validation.md"
     lines = [
@@ -313,66 +348,83 @@ def write_report(
         lines.extend(validation_table_section(record))
 
     lines.extend(["", "## Six-vector Encode Matrix", ""])
-    matrix_reports = sorted(matrix_out_dir.glob("*.md"))
-    if matrix_reports:
-        matrix_report = matrix_reports[-1]
-        lines.append(f"Source report: `{relpath(matrix_report)}`")
+    if matrix is not None:
+        lines.append(f"Source data: `{relpath(matrix_path)}`")
         lines.append("")
-        lines.extend(matrix_report.read_text().splitlines())
+        lines.extend(benchmark_encode_matrix.markdown_report(matrix, matrix["skipped"]).splitlines())
     else:
-        lines.append("No six-vector matrix report was produced.")
+        lines.append("No verified six-vector matrix report was produced.")
 
     report.write_text("\n".join(lines) + "\n")
     return report
 
 
+def evidence_identity(args: argparse.Namespace) -> dict:
+    set_names = {*GEOMETRY_SWEEP_SETS, *(name for name, _ in REGRESSION_SETS),
+                 "release-aomctc", args.six_vector_set}
+    manifests = benchmark_encode_matrix.generate_test_vectors
+    files = [args.ff, *(REPO_ROOT / "scripts" / name for name in
+                        ("prerelease_validation.py", "run_validation_set.py",
+                         "benchmark_encode_matrix.py", "generate_test_vectors.py"))]
+    for directory in (args.set_dir, args.set_dir / manifests.LOCAL_SET_DIR):
+        files.extend(path for path in sorted(directory.glob("*.csv")) if path.stem in set_names)
+    if args.six_vector_baseline_json is not None:
+        files.append(args.six_vector_baseline_json)
+    return {"aomctc_root": str(Path(args.aomctc_root).expanduser().resolve()),
+            "files": {str(path.resolve()): sha256_file(path) for path in files}}
+
+
+def load_matrix(args: argparse.Namespace, matrix_path: Path) -> dict:
+    report = json.loads(matrix_path.read_text())
+    expected = {"run_name": matrix_path.stem, "set": args.six_vector_set,
+                "ff": str(args.ff.resolve()), "av2_gop": -1, "vvc_gop": -1,
+                "av2_lossy_qp": args.av2_lossy_qp, "vvc_lossy_qp": args.vvc_lossy_qp,
+                "vvc_fast_search": args.vvc_fast_search, "cleanup_output": True,
+                "cleanup_vectors": True}
+    if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
+        raise ValueError("six-vector matrix identity or settings differ from the requested run")
+
+    vectors = benchmark_encode_matrix.load_vector_set(args.six_vector_set, args.set_dir).vectors
+    expected_rows = []
+    for codec in CODECS:
+        for mode in MODES:
+            rows = [
+                (codec, mode, vector.name, vector.filename, vector.fmt, vector.width, vector.height, vector.frames)
+                for vector in vectors
+                if benchmark_encode_matrix.vector_enabled_for_codec(vector, codec)
+                and benchmark_encode_matrix.mode_supported(vector, codec, mode)
+            ]
+            if not rows:
+                raise ValueError(f"six-vector matrix selected no {codec} {mode} cases")
+            expected_rows.extend(rows)
+    keys = ("codec", "mode_key", "vector", "filename", "format", "width", "height", "frames")
+    results = report["results"]
+    if ([tuple(row[key] for key in keys) for row in results] != expected_rows
+            or any(type(row["bytes"]) is not int or row["bytes"] <= 0 for row in results)):
+        raise ValueError("six-vector matrix lacks exact nonempty coverage")
+    return report
+
+
 def existing_records(
     args: argparse.Namespace,
+    expected_commands: list[tuple[str, list[str]]],
     run_log_dir: Path,
-    matrix_out_dir: Path,
-) -> list[RunRecord]:
-    previous_seconds = existing_report_seconds(args.out_dir / args.run_name / "pre-release-validation.md")
-    records = [
-        RunRecord(
-            name=name,
-            command=command,
-            log=run_log_dir / f"{safe_name(name)}.log",
-            status="PASS" if validation_log_passed(run_log_dir / f"{safe_name(name)}.log") else "FAIL",
-            seconds=previous_seconds.get(name, 0.0),
-        )
-        for name, command in validation_commands(args)
-    ]
-    matrix_reports = sorted(matrix_out_dir.glob("*.md"))
-    matrix_report = matrix_reports[-1] if matrix_reports else run_log_dir / "six-vector-matrix.log"
-    records.append(
-        RunRecord(
-            name="six-vector-matrix",
-            command=six_vector_command(args, matrix_out_dir, f"{args.run_name}-six-vectors-full"),
-            log=matrix_report,
-            status="PASS" if matrix_reports else "FAIL",
-            seconds=previous_seconds.get("six-vector-matrix", 0.0),
-        )
-    )
-    return records
-
-
-def existing_report_seconds(report: Path) -> dict[str, float]:
-    if not report.exists():
-        return {}
-    seconds_by_name: dict[str, float] = {}
-    row_re = re.compile(r"^\| ([^|]+) \| [^|]+ \| ([0-9]+(?:\.[0-9]+)?) \|")
-    for line in report.read_text(errors="replace").splitlines():
-        match = row_re.match(line)
-        if match is None:
-            continue
-        seconds_by_name[match.group(1).strip()] = float(match.group(2))
-    return seconds_by_name
-
-
-def validation_log_passed(log: Path) -> bool:
-    if not log.exists():
-        return False
-    return any(line.startswith("OK:") for line in log.read_text(errors="replace").splitlines())
+    matrix_path: Path,
+    receipt: Path,
+) -> tuple[list[RunRecord], dict]:
+    previous = json.loads(receipt.read_text())
+    if previous["run_name"] != args.run_name or previous["identity"] != evidence_identity(args):
+        raise ValueError("live run receipt identity differs from the requested run")
+    records = []
+    for (name, command), step in zip(expected_commands, previous["steps"], strict=True):
+        log = run_log_dir / f"{safe_name(name)}.log"
+        if (step["name"] != name or step["command"] != command or step["status"] != "PASS"
+                or step["log_sha256"] != sha256_file(log)):
+            raise ValueError(f"{name}: live run receipt or log differs")
+        records.append(RunRecord(name, command, log, "PASS", step["seconds"]))
+    if previous["matrix_sha256"] != sha256_file(matrix_path):
+        raise ValueError("six-vector matrix JSON differs from the live run receipt")
+    return records, load_matrix(args, matrix_path)
 
 
 def validation_table_section(record: RunRecord) -> list[str]:

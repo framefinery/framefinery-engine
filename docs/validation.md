@@ -377,6 +377,11 @@ full six-vector screen-content matrix. It cleans successful encoded streams,
 reconstruction outputs, and generated raw source vectors, while leaving logs and
 the combined Markdown checkpoint under
 `verification/generated/pre_release_validation/<run>/pre-release-validation.md`.
+Run `python3 scripts/prerelease_validation.py` with the original script arguments
+and `--report-only` to regenerate Markdown from a completed live run. The command
+checks the live run receipt, exact command
+arguments, validation logs and matrix JSON. Runs made before the receipt was
+introduced need a new live run to produce verified reports.
 The six-vector matrix keeps the native 4:2:0 AOM CTC rows as direct Y4M input,
 materializes derived 4:2:2/4:4:4 rows through `source_y4m_convert`, reuses them
 within the matrix run, and encodes the full-length RGB row from the persistent
