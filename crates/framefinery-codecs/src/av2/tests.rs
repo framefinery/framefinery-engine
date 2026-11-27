@@ -893,6 +893,46 @@ fn av2_lossless_zero_mv_regular_inter_payload_emits_inter_symbols() {
 }
 
 #[test]
+fn av2_wide_lossless_colocated_modes_exclude_shifted_matches() {
+    let geometry = Av2VideoGeometry {
+        width: 16,
+        height: 8,
+    };
+    let format = Av2StreamFormat::yuv420_8();
+    let layout = planar::Av2PlanarYuvLayout::new(geometry, format.chroma_format, format.bit_depth)
+        .expect("valid 4:2:0 layout");
+    let mut reference = vec![128; Picture::expected_len(16, 8, PixelFormat::Yuv420p8)];
+    for row in reference[..16 * 8].chunks_exact_mut(16) {
+        row[8..].fill(160);
+    }
+    let mut frame = reference.clone();
+    for row in frame[..16 * 8].chunks_exact_mut(16) {
+        row[8..].fill(128);
+    }
+    let modes =
+        lossless_tile_colocated_modes(layout, &frame, &reference, Av2TileRegion::root(geometry));
+    let Some(Av2PredictiveTileMode::MixedInterIntraOrResidual {
+        intra_blocks,
+        residual_blocks,
+    }) = modes
+    else {
+        panic!("one colocated region should be predicted");
+    };
+    assert_eq!(
+        intra_blocks.block_mode_at(0, 0),
+        Some(Av2LosslessInterBlockMode::ZeroMv)
+    );
+    assert_eq!(
+        intra_blocks.block_mode_at(1, 0),
+        Some(Av2LosslessInterBlockMode::Intra)
+    );
+    assert_eq!(
+        residual_blocks.block_mode_at(1, 0),
+        Some(Av2LosslessInterBlockMode::ZeroMvResidual)
+    );
+}
+
+#[test]
 fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
     let geometry = Av2VideoGeometry {
         width: 16,

@@ -435,14 +435,14 @@ fn av2_lossless_subsampled_predictive_key_bitstream_and_reconstruction_for_frame
 }
 
 fn av2_lossless_regular_inter_tiles_frame(
-    geometry: Av2VideoGeometry,
+    visible_geometry: Av2VideoGeometry,
     stream_format: Av2StreamFormat,
     frame: &[u8],
     reference: &[u8],
     order_hint: u16,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-        geometry,
+        visible_geometry,
         stream_format,
         frame,
         reference,

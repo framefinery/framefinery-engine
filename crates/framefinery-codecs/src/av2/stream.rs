@@ -222,7 +222,7 @@ impl Av2StreamEncoder {
                         self.predictive_reference.as_deref().and_then(|reference| {
                             let stage_start = stats::Av2StageStart::now();
                             let result = av2_lossless_regular_inter_tiles_frame(
-                                coded_geometry,
+                                visible_geometry,
                                 stream_format,
                                 frame,
                                 reference,
