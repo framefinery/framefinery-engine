@@ -189,9 +189,12 @@ ad740894d98f1facfac615c02dbe2ce3bb082a808ca72783ff6e3423f9824086  2011_09_30_dri
 ```
 
 ```sh
-for codec in av2 vvc; do
-    make validate-set VALIDATION_SET=public-dashcam CODEC="$codec" \
-        VALIDATION_DIRECT_SOURCE_FILES=1 VALIDATION_REFERENCE_MODE=required \
-        VALIDATION_CLEANUP_RECON=1 || exit
-done
+python3 scripts/validate_public_dashcam.py --ff ./ff --output /path/to/validation-output
 ```
+
+Use a built native `ff` and the required AVM and VTM decoder overrides from
+[the reference decoder guide](../../docs/reference-decoder-smoke.md).
+The dashcam command checks both raw fixture digests and sizes, runs all 33
+frames at the published dimensions for each codec, and verifies that both
+reconstructions match the source bytes. It keeps the original files in place
+and writes the four row results and artifacts to a new output directory.
