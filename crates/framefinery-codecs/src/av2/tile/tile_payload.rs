@@ -815,7 +815,7 @@ fn choose_adaptive_screen_content_partition(
         return Av2MvpPartition::None;
     }
 
-    let allowed = allowed_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+    let allowed = planner_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
     if let Some(forced) =
         forced_boundary_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi)
     {
@@ -895,7 +895,7 @@ fn choose_lossless_inter_partition(
         return Av2MvpPartition::None;
     }
 
-    let allowed = allowed_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
+    let allowed = representable_partitions(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi);
     if let Some(forced) =
         forced_boundary_partition(row_mi, col_mi, block_size, visible_rows_mi, visible_cols_mi)
     {
@@ -919,8 +919,11 @@ fn choose_lossless_inter_partition(
         if !allowed.contains(partition) || block_size.subsize(partition).is_none() {
             continue;
         }
-        let score =
-            lossless_inter_partition_homogeneous_area(row_mi, col_mi, block_size, partition, block_modes);
+        let Some(score) =
+            lossless_inter_partition_homogeneous_area(row_mi, col_mi, block_size, partition, block_modes)
+        else {
+            continue;
+        };
         let tie_break = match partition {
             Av2MvpPartition::Horz => usize::from(block_size.height >= block_size.width),
             Av2MvpPartition::Vert => usize::from(block_size.width >= block_size.height),
@@ -942,11 +945,8 @@ fn lossless_inter_partition_homogeneous_area(
     block_size: Av2MvpBlockSize,
     partition: Av2MvpPartition,
     block_modes: &Av2LosslessInterTileBlockModes,
-) -> usize {
-    let Some(subsize) = block_size.subsize(partition) else {
-        return 0;
-    };
-    let mut score = 0usize;
+) -> Option<usize> {
+    let subsize = block_size.subsize(partition)?;
     let children = match partition {
         Av2MvpPartition::Horz => [
             (row_mi, col_mi),
@@ -956,17 +956,25 @@ fn lossless_inter_partition_homogeneous_area(
             (row_mi, col_mi),
             (row_mi, col_mi + block_size.mi_width() / 2),
         ],
-        Av2MvpPartition::None => return 0,
+        Av2MvpPartition::None => return None,
     };
+    let mut score = 0;
     for (child_row_mi, child_col_mi) in children {
+        if child_row_mi / 2 >= block_modes.blocks_high || child_col_mi / 2 >= block_modes.blocks_wide {
+            continue;
+        }
         if block_modes
             .homogeneous_skip_mode_for_leaf(child_row_mi, child_col_mi, subsize)
             .is_some()
         {
             score += subsize.width * subsize.height;
+        } else if !subsize.is_partition_point() {
+            // A visible 8:1 leaf cannot be split further or carry mixed
+            // prediction modes. The other direction remains available.
+            return None;
         }
     }
-    score
+    Some(score)
 }
 
 fn cached_lossless_subsampled_mode(
