@@ -170,11 +170,16 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
   at zero motion. Changed blocks use the existing
   residual or intra coding path. The guarded layouts fall back to closed-loop
   keys when the profile is ineligible or colocated prediction finds no usable
-  inter tile. Four-column layouts with a tile wider than 512 pixels, padded
+  inter tile. Wider four-column layouts outside the supported range, padded
   or cropped guarded inputs, and guarded packed RGB use that
   fallback. The colocated profile does not use NEWMV. The existing motion
   path for narrow tiles in two-column layouts, repeat handling, and GOP
   resets retain their behavior.
+- Planar YUV420, YUV422, and YUV444 at 8 and 10 bits also support a
+  single tile row with one wide tile. Two columns can have one tile up to
+  576 pixels wide, and four columns can have one tile up to 520 pixels
+  wide. The other tiles are at most 512 pixels wide. This range preserves
+  the existing wider two-column YUV420 support.
 - Planar GBR8 also uses the colocated profile on uncropped four-column
   layouts with one or two tile rows, including layouts with tiles wider
   than 512 pixels. Packed RGB keeps the existing guard.

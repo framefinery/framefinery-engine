@@ -246,13 +246,18 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         return None;
     }
     let wide_tile = tile_layout.has_lossless_regular_inter_wide_tile();
+    let bounded_wide_tile = wide_tile && tile_layout.has_bounded_planar_wide_tile();
     let colocated_layout = match stream_format.chroma_format {
         Av2ChromaFormat::Yuv420 => {
-            (tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile)
+            (tile_layout.cols == 4 && !wide_tile)
+                || (tile_layout.cols == 2 && wide_tile)
+                || bounded_wide_tile
         }
-        Av2ChromaFormat::Yuv422 => tile_layout.cols == 4 && !wide_tile,
+        Av2ChromaFormat::Yuv422 => (tile_layout.cols == 4 && !wide_tile) || bounded_wide_tile,
         Av2ChromaFormat::Yuv444 if input_format == PixelFormat::Gbrp8 => tile_layout.cols == 4,
-        Av2ChromaFormat::Yuv444 if !input_format.is_rgb() => tile_layout.cols == 4 && !wide_tile,
+        Av2ChromaFormat::Yuv444 if !input_format.is_rgb() => {
+            (tile_layout.cols == 4 && !wide_tile) || bounded_wide_tile
+        }
         _ => false,
     };
     let colocated_only = colocated_layout

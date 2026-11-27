@@ -2256,3 +2256,49 @@ fn av2_planar_gbr_four_columns_admit_only_uncropped_lossless_inter() {
         assert_eq!(inter, expect_inter, "regular inter policy for {format:?} at width {width}");
     }
 }
+
+#[test]
+fn av2_bounded_planar_width_uses_realized_tile_widths_and_keeps_other_guards() {
+    for (chroma, depth) in [(420, 8), (420, 10), (422, 8), (422, 10), (444, 8), (444, 10)] {
+        let suffix = if depth == 10 { "le" } else { "" };
+        let pixel_format: PixelFormat = format!("yuv{chroma}p{depth}{suffix}")
+            .parse()
+            .expect("valid planar AV2 format");
+        let format = Av2StreamFormat::from_pixel_format(pixel_format).unwrap();
+        for (width, should_admit) in [
+            (1032, true),
+            (1088, true),
+            (1096, chroma == 420),
+            (2048, true),
+            (2056, true),
+            (2064, false),
+            (2054, false),
+        ] {
+            let visible = Av2VideoGeometry { width, height: 72 };
+            let coded = visible.coded();
+            let word = if depth == 10 { 2 } else { 1 };
+            let mut prior = vec![0; Picture::expected_len(coded.width, coded.height, pixel_format)];
+            for sample in prior.chunks_exact_mut(word) {
+                sample[0] = 88;
+            }
+            let mut current = prior.clone();
+            current[(64 * coded.width + coded.width - 16) * word] = 112;
+            let output = av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+                visible, format, pixel_format, &current, &prior, 1,
+            );
+            assert_eq!(output.is_some(), should_admit, "{chroma}/{depth} {width}x72");
+            if let Some((_, reconstruction)) = output {
+                assert_eq!(reconstruction, current);
+            }
+        }
+    }
+
+    let two_rows = Av2VideoGeometry {
+        width: 2056,
+        height: 1080,
+    };
+    let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(two_rows);
+    assert_eq!((layout.cols, layout.rows), (4, 2));
+    assert!(layout.has_lossless_regular_inter_wide_tile());
+    assert!(!layout.has_bounded_planar_wide_tile());
+}

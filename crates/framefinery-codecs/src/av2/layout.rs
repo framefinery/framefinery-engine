@@ -230,6 +230,23 @@ impl Av2TileLayout {
         Self::lossless_subsampled_fast_for_geometry(geometry)
     }
 
+    fn has_bounded_planar_wide_tile(&self) -> bool {
+        if self.rows != 1 {
+            return false;
+        }
+        let regular_width = AV2_MVP_SUPERBLOCK_SIZE * 8;
+        let largest_width = match self.cols {
+            2 => regular_width + AV2_MVP_SUPERBLOCK_SIZE,
+            4 => regular_width + AV2_CODED_DIMENSION_GRANULARITY,
+            _ => return false,
+        };
+        // Keep one wide tile in the proven range. In particular, a second
+        // wide tile does not enter the uneven two-column profile.
+        let mut wide_tiles = self.regions.iter().filter(|region| region.width > regular_width);
+        wide_tiles.next().is_some_and(|tile| tile.width <= largest_width)
+            && wide_tiles.next().is_none()
+    }
+
     fn tile_count(&self) -> usize {
         self.regions.len()
     }
