@@ -25,6 +25,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn av2_single_inter_mode_context_scans_both_edge_endpoints() {
+        let size = Av2MvpBlockSize::new(8, 8);
+        let mut context = Av2InterModeContext::new(4, 4);
+        let left = 2 * 4 + 1;
+        let bottom_left = 3 * 4 + 1;
+        context.coded[left] = true;
+        context.inter[left] = true;
+        context.newmv[left] = true;
+        context.coded[bottom_left] = true;
+
+        assert_eq!(context.inter_single_mode_ctx(2, 2, size, 0), 3);
+        assert_eq!(context.inter_single_mode_ctx(2, 2, size, 1), 0);
+    }
+
+    #[test]
+    fn av2_inter_flag_uses_line_buffer_neighbor_order() {
+        let size = Av2MvpBlockSize::new(8, 8);
+        let mut context = Av2InterModeContext::new(4, 4);
+        let mark = |ctx: &mut Av2InterModeContext, row: usize, col: usize, inter| {
+            let i = row * 4 + col;
+            ctx.coded[i] = true;
+            ctx.inter[i] = inter;
+        };
+        mark(&mut context, 2, 1, false);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 2);
+        mark(&mut context, 1, 2, false);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 3);
+        mark(&mut context, 3, 1, true);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 1);
+        mark(&mut context, 1, 3, true);
+        assert_eq!(context.intra_inter_ctx(2, 2, size), 0);
+    }
+
+    #[test]
     fn av2_shared_tree_signals_elongated_partition_directions() {
         let context = Av2PartitionContext::new(32, 32);
         for (width, height, partition, direction) in [
