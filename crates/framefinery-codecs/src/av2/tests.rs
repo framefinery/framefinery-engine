@@ -882,10 +882,12 @@ fn av2_lossless_zero_mv_regular_inter_payload_emits_inter_symbols() {
     assert!(names.contains(&"tile.inter.single_mode"));
 
     let payload = av2_lossless_zero_mv_regular_inter_payload(geometry, stream_format, 1);
-    assert!(payload
-        .fields
-        .iter()
-        .any(|field| field.name == "tile_group.tile_entropy_payload"));
+    assert!(
+        payload
+            .fields
+            .iter()
+            .any(|field| field.name == "tile_group.tile_entropy_payload")
+    );
 
     let mut obu = Vec::new();
     append_obu(&mut obu, Av2ObuType::RegularTileGroup, &payload);
@@ -933,6 +935,49 @@ fn av2_wide_lossless_colocated_modes_exclude_shifted_matches() {
 }
 
 #[test]
+fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
+    for pixel_format in [
+        PixelFormat::Yuv420p8,
+        "yuv420p10le".parse().expect("valid YUV420 10-bit format"),
+    ] {
+        let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");
+        let geometry = Av2VideoGeometry {
+            width: 1032,
+            height: 72,
+        };
+        let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry);
+        assert_eq!((layout.cols, layout.rows), (2, 1));
+        assert!(layout.has_lossless_regular_inter_wide_tile());
+
+        let bytes_per_sample = usize::from(format.bit_depth.bits() > 8) + 1;
+        let mut reference = vec![0; Picture::expected_len(1032, 72, pixel_format)];
+        for sample in reference.chunks_exact_mut(bytes_per_sample) {
+            sample[0] = 88;
+        }
+        let mut current = reference.clone();
+        current[(8 * geometry.width + 8) * bytes_per_sample] = 112;
+        let (_, reconstructed) =
+            av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+                geometry, format, &current, &reference, 1,
+            )
+            .expect("changed coded two-column YUV420 frame should use colocated inter");
+        assert_eq!(reconstructed, current);
+
+        let cropped = Av2VideoGeometry {
+            width: 1030,
+            ..geometry
+        };
+        assert_eq!(cropped.coded(), geometry);
+        assert!(
+            av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+                cropped, format, &current, &reference, 1,
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
 fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
     let geometry = Av2VideoGeometry {
         width: 16,
@@ -973,9 +1018,11 @@ fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
         .expect("non-skipped inter leaf must signal its 4x4 transform size");
     assert_eq!(fields[tx_size].symbol, Some(0));
     assert_eq!(fields[tx_size - 1].name, "tile.inter.single_mode");
-    assert!(fields[tx_size + 1]
-        .name
-        .starts_with("tile.coeff.y.inter_txb_nonzero"));
+    assert!(
+        fields[tx_size + 1]
+            .name
+            .starts_with("tile.coeff.y.inter_txb_nonzero")
+    );
     let tx_type = fields
         .iter()
         .position(|field| field.name == "tile.tx_type.lossless_inter_wht")
@@ -983,9 +1030,11 @@ fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
     assert!(tx_type > tx_size);
     assert_eq!(fields[tx_type].symbol, Some(0));
     assert_eq!(fields[tx_type].fh, Some(16384));
-    assert!(fields
-        .iter()
-        .all(|field| field.name != "tile.tx_type.inter_reduced_dct_dct"));
+    assert!(
+        fields
+            .iter()
+            .all(|field| field.name != "tile.tx_type.inter_reduced_dct_dct")
+    );
 }
 
 #[test]
@@ -1039,15 +1088,21 @@ fn av2_lossless_newmv_regular_inter_payload_emits_mv_symbols() {
         .map(|field| (field.name, field.symbol, field.literal_value))
         .collect();
 
-    assert!(fields
-        .iter()
-        .any(|(name, symbol, _)| { *name == "tile.inter.single_mode" && *symbol == Some(2) }));
-    assert!(fields
-        .iter()
-        .any(|(name, _, _)| *name == "tile.inter.mv.shell_set"));
-    assert!(fields
-        .iter()
-        .any(|(name, _, literal)| { *name == "tile.inter.mv.sign" && *literal == Some(1) }));
+    assert!(
+        fields
+            .iter()
+            .any(|(name, symbol, _)| { *name == "tile.inter.single_mode" && *symbol == Some(2) })
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|(name, _, _)| *name == "tile.inter.mv.shell_set")
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|(name, _, literal)| { *name == "tile.inter.mv.sign" && *literal == Some(1) })
+    );
 }
 
 fn shifted_tile_reference_frame(geometry: Av2VideoGeometry) -> Vec<u8> {
@@ -1701,7 +1756,9 @@ fn av2_fixed_black_444_sequence_header_has_labeled_fields() {
 
     assert_eq!(
         payload.bytes,
-        vec![0x92, 0x06, 0x95, 0x7f, 0xfc, 0x00, 0x01, 0x12, 0x0d, 0xc0, 0x44,]
+        vec![
+            0x92, 0x06, 0x95, 0x7f, 0xfc, 0x00, 0x01, 0x12, 0x0d, 0xc0, 0x44,
+        ]
     );
     assert_has_field(
         &payload,

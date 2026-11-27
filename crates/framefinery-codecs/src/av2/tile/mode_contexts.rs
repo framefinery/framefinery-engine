@@ -347,11 +347,13 @@ impl Av2InterModeContext {
         block_size: Av2MvpBlockSize,
         ref_frame: u8,
     ) -> (i16, i16) {
+        // NEWMV writes DRL index zero. For these modeled adjacent positions,
+        // the decoder checks the lower left and upper right edges first.
         [
+            self.bottom_left_state(row_mi, col_mi, block_size),
+            self.above_right_state(row_mi, col_mi, block_size),
             self.left_state(row_mi, col_mi),
             self.above_state(row_mi, col_mi),
-            self.above_right_state(row_mi, col_mi, block_size),
-            self.bottom_left_state(row_mi, col_mi, block_size),
         ]
         .into_iter()
         .flatten()
@@ -694,4 +696,22 @@ fn write_inter_newmv(
     if delta_col_px != 0 {
         writer.write_literal_bit("tile.inter.mv.sign", delta_col_px < 0);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn av2_newmv_predictor_prefers_decoder_adjacent_scan_order() {
+    let mut context = Av2InterModeContext::new(16, 16);
+    let target = Av2MvpBlockSize::new(8, 16);
+    let neighbor = Av2MvpBlockSize::new(8, 8);
+    assert_eq!(context.nearest_ref_mv(0, 0, target, 0), (0, 0));
+    context.update_leaf(4, 10, neighbor, true, 0, true, -8, 0);
+    context.update_leaf(2, 12, neighbor, true, 0, true, 0, 8);
+    context.update_leaf(6, 10, neighbor, true, 1, true, 0, -8);
+    assert_eq!(context.nearest_ref_mv(4, 12, target, 0), (0, 8));
+    assert_eq!(context.nearest_ref_mv(4, 12, target, 1), (0, -8));
+    context.update_leaf(6, 10, neighbor, true, 0, true, 0, -8);
+    assert_eq!(context.nearest_ref_mv(4, 12, target, 0), (0, -8));
+    context.update_leaf(2, 12, neighbor, true, 0, true, 0, -8);
+    assert_eq!(context.nearest_ref_mv(4, 12, target, 0), (0, -8));
 }
