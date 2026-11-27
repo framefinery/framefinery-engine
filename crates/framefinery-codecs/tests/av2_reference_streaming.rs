@@ -2,8 +2,8 @@
 #![cfg(feature = "av2")]
 
 use framefinery_api::{
-    CodecId, Frame, FrameInfo, PixelFormat, ReconstructionMode, VideoChunkKind, VideoEncodeOutput,
-    VideoEncoderConfig, VideoEncoderSetting, VideoRateControl,
+    CodecId, Frame, FrameInfo, FrameRate, PixelFormat, ReconstructionMode, VideoChunkKind,
+    VideoEncodeOutput, VideoEncoderConfig, VideoEncoderSetting, VideoRateControl,
 };
 use std::{env, fs, path::Path, process::Command, time::SystemTime};
 
@@ -148,4 +148,95 @@ fn av2_required_reference_decodes_complete_prefixes_before_flush() {
             assert_eq!(session.flush().unwrap(), VideoEncodeOutput::default());
         }
     }
+}
+
+fn moving_luma_and_chroma_markers(info: FrameInfo, shift: usize) -> Frame {
+    let mut data = vec![0; info.expected_len()];
+    let bits = info.format.bit_depth();
+    let depth_shift = bits.bits() - 8;
+    let mut offset = 0;
+    for (plane, (width, height)) in [(1024, 64), (512, 32), (512, 32)].into_iter().enumerate() {
+        let base = (88 + 16 * plane as u16) << depth_shift;
+        let marker = (128 + 12 * plane as u16) << depth_shift;
+        for y in 0..height {
+            for x in 0..width {
+                let marked = [(16 + shift, 8), (width / 2 - 32 + shift, height - 16)]
+                    .into_iter()
+                    .any(|(left, top)| {
+                        (left..left + 8).contains(&x) && (top..top + 8).contains(&y)
+                    });
+                framefinery_api::write_planar_sample(
+                    &mut data,
+                    offset + y * width + x,
+                    if marked { marker } else { base },
+                    bits,
+                )
+                .unwrap();
+            }
+        }
+        offset += width * height;
+    }
+    Frame::new(info, data).unwrap()
+}
+
+fn check_newmv_chroma(bits: u8) {
+    let decoder = env::var_os("FRAMEFINERY_AV2_DECODER")
+        .expect("set FRAMEFINERY_AV2_DECODER to the pinned AVM decoder");
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = env::var_os("FRAMEFINERY_TEST_ARTIFACT_DIR")
+        .map_or_else(env::temp_dir, Into::into)
+        .join(format!(
+            "av2-newmv-chroma-{bits}-{}-{stamp}",
+            std::process::id()
+        ));
+    fs::create_dir_all(&directory).unwrap();
+    let info = FrameInfo::new(1024, 64, PixelFormat::yuv420(bits).unwrap()).unwrap();
+    let config = VideoEncoderConfig::new(CodecId::new("av2").unwrap(), info)
+        .with_frame_rate(FrameRate::new(15, 1).unwrap())
+        .with_rate_control(VideoRateControl::Lossless)
+        .with_reconstruction(ReconstructionMode::Frames)
+        .with_setting(VideoEncoderSetting::integer("gop", -1).unwrap());
+    let mut session = framefinery_codecs::create_encoder(config).unwrap();
+    let mut prefix = Vec::new();
+    let mut source = Vec::new();
+    for shift in [0, 8, 8] {
+        let frame = moving_luma_and_chroma_markers(info, shift);
+        source.extend_from_slice(frame.data());
+        let step = session.encode_frame(frame).unwrap();
+        assert_eq!(step.chunks.len(), 1);
+        assert_eq!(step.reconstructions.len(), 1);
+        assert_eq!(
+            step.reconstructions[0].data(),
+            &source[source.len() - info.expected_len()..]
+        );
+        prefix.extend_from_slice(&step.chunks[0].data);
+    }
+    let picture_obus: Vec<_> = obu_types(&prefix)
+        .into_iter()
+        .filter(|kind| matches!(kind, 4 | 7 | 12))
+        .collect();
+    assert_eq!(picture_obus, [4, 7, 12]);
+    fs::write(directory.join("source.yuv"), &source).unwrap();
+    let reference = decode_required(Path::new(&decoder), &directory, 3, &prefix);
+    assert!(
+        reference == source,
+        "{bits}-bit NEWMV reference/source chroma mismatch: {}",
+        directory.display()
+    );
+    assert_eq!(session.flush().unwrap(), VideoEncodeOutput::default());
+}
+
+#[test]
+#[ignore = "requires FRAMEFINERY_AV2_DECODER; see docs/validation.md"]
+fn av2_required_reference_preserves_newmv_chroma_8_bit() {
+    check_newmv_chroma(8);
+}
+
+#[test]
+#[ignore = "requires FRAMEFINERY_AV2_DECODER; see docs/validation.md"]
+fn av2_required_reference_preserves_newmv_chroma_10_bit() {
+    check_newmv_chroma(10);
 }
