@@ -45,6 +45,10 @@ installed compiler. No additional local toolchain installation is required.
 - A target-practice browser WASM example exists under
   `examples/wasm-screen-capture/`. It builds through `make wasm-build`, serves
   locally through `make wasm-screen-demo`, and is intentionally unpublished.
+  The [portable streaming smoke](validation.md#portable-streaming-smoke) runs
+  the compiled WASM with required decoders. Supplying compatible Chromium and
+  ChromeDriver also exercises the actual demo page and receiver. The historical
+  `make ci` entries above record type-check coverage for the WASM target.
 - `CHANGELOG.md` exists and must be updated before each publish.
 - `make validate-release-aomctc RELEASE_AOMCTC_FRAMES=1` passed locally before
   this note update.
@@ -55,10 +59,12 @@ installed compiler. No additional local toolchain installation is required.
   README and command-line category.
 - `cargo package --list` should show small package contents and no generated
   media/reference trees in the archives.
-- `verification/generated` is ignored. Release validation should leave only
-  logs/reports by default; generated raw vectors, reconstructions, and
-  bitstreams should be cleaned by the validation scripts after successful
-  cases.
+- `verification/generated` is ignored. Successful validation may clean its
+  disposable generated vectors, reconstructions, and bitstreams after recording
+  the evidence. Preserve the persistent Wayland source under
+  `verification/generated/test_vectors/screen_capture/` and user-requested
+  browser capture recordings under `verification/generated/wasm_screen_capture/`.
+  The portable smoke retains its requested evidence in a separate run directory.
 
 ## Publish Runbook
 

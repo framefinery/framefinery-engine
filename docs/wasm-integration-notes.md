@@ -28,19 +28,17 @@ encoders may not expose.
 The Rust library API should become the center. CLI and WASM should both be
 frontends over the same encoder/session model.
 
-Proposed native layering:
+Current native layering and possible future browser packaging:
 
 ```text
 framefinery-api
   Frame, PixelFormat, timestamps, settings, metrics
   VideoEncoderSession trait
   EncodedVideoChunk
-  muxer/packetizer traits
 
 framefinery-codecs
-  Av2Encoder
-  VvcEncoder
-  codec builders/options
+  registry and codec-neutral builder
+  private AV2 and VVC session implementations
   no filesystem requirement in the normal encode path
 
 framefinery-cli
@@ -50,22 +48,21 @@ framefinery-cli
   --psnr
   validation and compression experiments
 
-framefinery-wasm
-  wasm-bindgen wrapper
+future browser package
+  possible wasm-bindgen wrapper
   worker-first JS/TS API
   VideoFrame/ImageData/Canvas/RGBA/I420 adapters
   chunk or segment callbacks
 ```
 
-The core encoder API should be session-oriented:
+The CLI and the current [WASM demo](../examples/wasm-screen-capture/README.md)
+use the public registry and its owned session API. See the
+[encoder session examples](api-v0.md#encoder-sessions), the
+[facade crate's Rustdoc example](../crates/framefinery-cli/src/lib.rs), and the
+[compiled WASM streaming smoke](validation.md#portable-streaming-smoke).
 
-```rust
-let mut encoder = VvcEncoder::new(config)?;
-let chunks = encoder.encode_frame(frame)?;
-let tail = encoder.flush()?;
-```
-
-The browser-facing API can then be simple:
+The following TypeScript sketches describe possible future packaging. The demo
+uses its documented raw WASM exports today.
 
 ```ts
 const stream = await FrameFinery.streamScreen({
