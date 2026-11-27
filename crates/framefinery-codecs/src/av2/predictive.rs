@@ -361,51 +361,18 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     )
     .ok();
     let palette_ref = palette.as_ref();
-    let tile_payloads: Vec<_> = if tile_layout.tile_count() > 1 {
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = tile_layout
-                .regions
-                .iter()
-                .zip(tile_modes.iter())
-                .map(|(&region, tile_mode)| {
-                    scope.spawn(move || {
-                        av2_lossless_predictive_tile_payload_for_mode(
-                            region,
-                            tile_mode,
-                            profile,
-                            geometry,
-                            stream_format,
-                            frame,
-                            reference,
-                            palette_ref,
-                        )
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("AV2 predictive tile worker panicked"))
-                .collect()
-        })
-    } else {
-        tile_layout
-            .regions
-            .iter()
-            .zip(tile_modes.iter())
-            .map(|(&region, tile_mode)| {
-                av2_lossless_predictive_tile_payload_for_mode(
-                    region,
-                    tile_mode,
-                    profile,
-                    geometry,
-                    stream_format,
-                    frame,
-                    reference,
-                    palette_ref,
-                )
-            })
-            .collect()
-    };
+    let tile_payloads = tile_workers::map_av2_tile_jobs(tile_layout.tile_count(), |index| {
+        av2_lossless_predictive_tile_payload_for_mode(
+            tile_layout.regions[index],
+            &tile_modes[index],
+            profile,
+            geometry,
+            stream_format,
+            frame,
+            reference,
+            palette_ref,
+        )
+    });
 
     let mut payload = av2_mvp_regular_inter_header_payload(
         &tile_layout,

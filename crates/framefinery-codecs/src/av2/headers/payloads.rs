@@ -177,29 +177,17 @@ fn av2_lossless_subsampled_closed_loop_key_payload(
         Av2QuantizationParams::lossless(),
     );
     let tile_payloads: Vec<_> = if ibc.is_none() && tile_layout.tile_count() > 1 {
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = tile_layout
-                .regions
-                .iter()
-                .map(|&region| {
-                    scope.spawn(move || {
-                        av2_lossless_subsampled_fast_tile_entropy_payload_for_region_with_fields(
-                            region,
-                            profile,
-                            geometry,
-                            stream_format.chroma_format,
-                            stream_format.bit_depth,
-                            frame,
-                            palette,
-                            false,
-                        )
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("AV2 tile entropy worker panicked"))
-                .collect()
+        tile_workers::map_av2_tile_jobs(tile_layout.tile_count(), |index| {
+            av2_lossless_subsampled_fast_tile_entropy_payload_for_region_with_fields(
+                tile_layout.regions[index],
+                profile,
+                geometry,
+                stream_format.chroma_format,
+                stream_format.bit_depth,
+                frame,
+                palette,
+                false,
+            )
         })
     } else {
         tile_layout
@@ -262,29 +250,17 @@ fn av2_lossless_subsampled_predictive_closed_loop_key_payload(
         order_hint,
     );
     let tile_payloads: Vec<_> = if ibc.is_none() && tile_layout.tile_count() > 1 {
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = tile_layout
-                .regions
-                .iter()
-                .map(|&region| {
-                    scope.spawn(move || {
-                        av2_lossless_subsampled_fast_tile_entropy_payload_for_region_with_fields(
-                            region,
-                            profile,
-                            geometry,
-                            stream_format.chroma_format,
-                            stream_format.bit_depth,
-                            frame,
-                            palette,
-                            false,
-                        )
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("AV2 tile entropy worker panicked"))
-                .collect()
+        tile_workers::map_av2_tile_jobs(tile_layout.tile_count(), |index| {
+            av2_lossless_subsampled_fast_tile_entropy_payload_for_region_with_fields(
+                tile_layout.regions[index],
+                profile,
+                geometry,
+                stream_format.chroma_format,
+                stream_format.bit_depth,
+                frame,
+                palette,
+                false,
+            )
         })
     } else {
         tile_layout
