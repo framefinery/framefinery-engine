@@ -213,6 +213,7 @@ struct Av2InterModeContext {
     newmv: Vec<bool>,
     mv_row_px: Vec<i16>,
     mv_col_px: Vec<i16>,
+    leaf_col_offset: Vec<u8>,
     rows: usize,
     cols: usize,
 }
@@ -226,6 +227,7 @@ impl Av2InterModeContext {
             newmv: vec![false; visible_rows_mi * visible_cols_mi],
             mv_row_px: vec![0; visible_rows_mi * visible_cols_mi],
             mv_col_px: vec![0; visible_rows_mi * visible_cols_mi],
+            leaf_col_offset: vec![0; visible_rows_mi * visible_cols_mi],
             rows: visible_rows_mi,
             cols: visible_cols_mi,
         }
@@ -336,30 +338,92 @@ impl Av2InterModeContext {
                 self.newmv[index] = newmv;
                 self.mv_row_px[index] = mv_row_px;
                 self.mv_col_px[index] = mv_col_px;
+                // Every leaf is at most one superblock wide, so its
+                // column offset fits in a byte at any tile width.
+                self.leaf_col_offset[index] =
+                    u8::try_from(col - col_mi).expect("AV2 leaf column offset fits in one byte");
             }
         }
     }
 
     fn nearest_ref_mv(
         &self,
-        row_mi: usize,
-        col_mi: usize,
+        row: usize,
+        col: usize,
         block_size: Av2MvpBlockSize,
         ref_frame: u8,
     ) -> (i16, i16) {
-        // NEWMV writes DRL index zero. For these modeled adjacent positions,
-        // the decoder checks the lower left and upper right edges first.
-        [
-            self.bottom_left_state(row_mi, col_mi, block_size),
-            self.above_right_state(row_mi, col_mi, block_size),
-            self.left_state(row_mi, col_mi),
-            self.above_state(row_mi, col_mi),
+        // The current profile writes DRL zero and disables temporal and
+        // bank candidates and DRL reordering. Duplicate vectors and their
+        // weights cannot displace the first eligible vector in this order.
+        let width = block_size.mi_width();
+        let height = block_size.mi_height();
+        let sb_mi = MVP_SUPERBLOCK_SIZE / MI_SIZE;
+        let top = row.checked_sub(1);
+        let left = col.checked_sub(1);
+        let bottom = row + height - 1;
+        let right = col + width - 1;
+        let sb_top_edge = row % sb_mi == 0;
+        let upper_edge_right = if sb_top_edge {
+            (col + width.saturating_sub(2)) & !1
+        } else {
+            right
+        };
+        let upper_edge_left = (width > if sb_top_edge { 2 } else { 1 }).then_some(col);
+        let diagonal_right = (width <= sb_mi
+            && (sb_top_edge || (right + 1) / sb_mi == col / sb_mi))
+            .then_some(if sb_top_edge {
+                (right + 1) & !1
+            } else {
+                right + 1
+            });
+        let diagonal_bottom =
+            (height <= sb_mi && (bottom + 1) / sb_mi == row / sb_mi).then_some(bottom + 1);
+        let upper_left = if sb_top_edge {
+            col.checked_sub(2).map(|col| col & !1)
+        } else {
+            left
+        };
+
+        let motion_at = |probe_row: Option<usize>, probe_col: Option<usize>| {
+            let (r, c) = probe_row.zip(probe_col)?;
+            let state = self.state_at(r, c)?;
+            (state.inter && state.ref_frame == ref_frame)
+                .then_some((state.mv_row_px, state.mv_col_px))
+        };
+        let near = [
+            (Some(bottom), left),
+            (top, Some(upper_edge_right)),
+            ((height > 1).then_some(row), left),
+            (top, upper_edge_left),
+            (diagonal_bottom, left),
+            (top, diagonal_right),
+            (top, upper_left),
         ]
         .into_iter()
-        .flatten()
-        .find(|state| state.inter && state.ref_frame == ref_frame)
-        .map(|state| (state.mv_row_px, state.mv_col_px))
-        .unwrap_or((0, 0))
+        .find_map(|(r, c)| motion_at(r, c));
+        if let Some(prediction) = near {
+            return prediction;
+        }
+
+        // A farther-left probe must name a different leaf than its
+        // neighboring inner probe, even when the inner leaf is intra.
+        let farther_left = col.checked_sub(3 - usize::from(width == 1 && col % 2 == 1));
+        let leaf_start = |r: usize, c: usize| {
+            self.state_at(r, c)
+                .map(|_| c - usize::from(self.leaf_col_offset[r * self.cols + c]))
+        };
+        [Some(bottom), (height > 1).then_some(row)]
+            .into_iter()
+            .flatten()
+            .find_map(|r| {
+                let near_leaf = left.and_then(|c| leaf_start(r, c));
+                let far = farther_left.filter(|&c| {
+                    leaf_start(r, c).is_some_and(|far_leaf| Some(far_leaf) != near_leaf)
+                });
+                motion_at(Some(r), far)
+            })
+            .unwrap_or((0, 0))
     }
 
     fn state_at(&self, row_mi: usize, col_mi: usize) -> Option<Av2InterNeighborState> {
@@ -714,4 +778,76 @@ fn av2_newmv_predictor_prefers_decoder_adjacent_scan_order() {
     assert_eq!(context.nearest_ref_mv(4, 12, target, 0), (0, -8));
     context.update_leaf(2, 12, neighbor, true, 0, true, 0, -8);
     assert_eq!(context.nearest_ref_mv(4, 12, target, 0), (0, -8));
+}
+
+#[cfg(test)]
+fn set_spatial_probe_cell(
+    context: &mut Av2InterModeContext,
+    row: usize,
+    col: usize,
+    inter: bool,
+    reference: u8,
+    motion: (i16, i16),
+) {
+    // A grid fixture models one sample location, without constructing an
+    // unsupported production 4x4 block.
+    let index = row * context.cols + col;
+    context.coded[index] = true;
+    context.inter[index] = inter;
+    context.ref_frame[index] = reference;
+    context.newmv[index] = inter;
+    context.mv_row_px[index] = motion.0;
+    context.mv_col_px[index] = motion.1;
+    context.leaf_col_offset[index] = 0;
+}
+
+#[cfg(test)]
+#[test]
+fn av2_newmv_predictor_uses_true_diagonals_and_tile_bounds() {
+    let block = Av2MvpBlockSize::new(8, 8);
+    let mut context = Av2InterModeContext::new(32, 32);
+    set_spatial_probe_cell(&mut context, 7, 10, true, 0, (-8, 0));
+    assert_eq!(context.nearest_ref_mv(8, 8, block, 0), (-8, 0));
+    set_spatial_probe_cell(&mut context, 10, 7, true, 0, (-8, -8));
+    assert_eq!(context.nearest_ref_mv(8, 8, block, 0), (-8, -8));
+    set_spatial_probe_cell(&mut context, 9, 7, true, 1, (0, 8));
+    assert_eq!(context.nearest_ref_mv(8, 8, block, 1), (0, 8));
+    set_spatial_probe_cell(&mut context, 10, 7, false, 0, (0, 0));
+    assert_eq!(context.nearest_ref_mv(8, 8, block, 0), (-8, 0));
+    set_spatial_probe_cell(&mut context, 7, 16, true, 0, (16, 0));
+    assert_eq!(context.nearest_ref_mv(8, 14, block, 0), (0, 0));
+    set_spatial_probe_cell(&mut context, 16, 13, true, 0, (16, 0));
+    assert_eq!(context.nearest_ref_mv(14, 14, block, 0), (0, 0));
+}
+
+#[cfg(test)]
+#[test]
+fn av2_newmv_predictor_aligns_top_and_preserves_distinct_order() {
+    let block = Av2MvpBlockSize::new(8, 8);
+    let mut context = Av2InterModeContext::new(32, 32);
+    set_spatial_probe_cell(&mut context, 15, 6, true, 0, (-8, 0));
+    set_spatial_probe_cell(&mut context, 15, 7, true, 0, (8, 0));
+    set_spatial_probe_cell(&mut context, 15, 8, true, 0, (0, 8));
+    set_spatial_probe_cell(&mut context, 16, 5, true, 0, (-8, 0));
+    assert_eq!(context.nearest_ref_mv(16, 6, block, 0), (-8, 0));
+    set_spatial_probe_cell(&mut context, 16, 5, true, 0, (0, 8));
+    set_spatial_probe_cell(&mut context, 17, 5, false, 0, (0, 0));
+    assert_eq!(context.nearest_ref_mv(16, 6, block, 0), (-8, 0));
+}
+
+#[cfg(test)]
+#[test]
+fn av2_newmv_predictor_rejects_far_probe_into_same_leaf() {
+    let block = Av2MvpBlockSize::new(8, 8);
+    let mut context = Av2InterModeContext::new(32, 32);
+    context.update_leaf(8, 4, Av2MvpBlockSize::new(16, 8), true, 0, true, 0, -8);
+    assert_eq!(context.nearest_ref_mv(8, 8, block, 0), (0, -8));
+    assert_eq!(context.leaf_col_offset[8 * context.cols + 5], 1);
+    assert_eq!(context.leaf_col_offset[8 * context.cols + 7], 3);
+    let mut outer = Av2InterModeContext::new(32, 32);
+    set_spatial_probe_cell(&mut outer, 9, 5, true, 0, (-16, 0));
+    set_spatial_probe_cell(&mut outer, 9, 7, false, 0, (0, 0));
+    assert_eq!(outer.nearest_ref_mv(8, 8, block, 0), (-16, 0));
+    set_spatial_probe_cell(&mut outer, 7, 7, true, 0, (0, -8));
+    assert_eq!(outer.nearest_ref_mv(8, 8, block, 0), (0, -8));
 }
