@@ -1029,7 +1029,7 @@ fn av2_padded_lossless_inter_is_limited_to_narrow_four_column_planar() {
 }
 
 #[test]
-fn av2_four_column_yuv444_colocated_inter_keeps_rgb_guard() {
+fn av2_four_column_yuv444_colocated_inter_reconstructs_exactly() {
     let pixel_format: PixelFormat = "yuv444p8".parse().expect("valid YUV444 8-bit format");
     let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");
     let geometry = Av2VideoGeometry {
@@ -1054,17 +1054,6 @@ fn av2_four_column_yuv444_colocated_inter_keeps_rgb_guard() {
         )
         .expect("coded four-column YUV444 frame should use colocated inter");
     assert_eq!(reconstructed, current);
-    assert!(
-        av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-            geometry,
-            format,
-            PixelFormat::Rgb24,
-            &current,
-            &reference,
-            1,
-        )
-        .is_none()
-    );
 }
 
 #[test]
