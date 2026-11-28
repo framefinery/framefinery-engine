@@ -177,8 +177,11 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
 - Aligned planar YUV420, YUV422 and YUV444 at 8 and 10 bits can also use
   colocated inter on one or two tile rows with wider tiles. The widest tile
   may be up to 960 pixels in a two-column layout or 640 pixels in a
-  four-column layout. This preserves the prior wider two-column YUV420 path
-  and keeps the padding profile limited to narrow four-column layouts.
+  four-column layout. This preserves the prior wider two-column YUV420 path.
+- Padded 8-bit YUV420 also uses colocated inter with one or two tile rows
+  and two unequal-width columns when the widest tile is greater than 512
+  and at most 576 pixels. Other padded wide two-column input retains its
+  existing fallback. Aligned YUV420 keeps its existing motion search.
 - Planar GBR8 and packed RGB24 use the colocated profile on uncropped
   four-column layouts with one or two tile rows, including layouts with
   tiles wider than 512 pixels. Packed RGB24 keeps its public R,G,B byte

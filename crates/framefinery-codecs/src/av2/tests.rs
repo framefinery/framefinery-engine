@@ -933,7 +933,7 @@ fn av2_wide_lossless_colocated_modes_exclude_shifted_matches() {
 }
 
 #[test]
-fn av2_two_column_wide_tiles_admit_only_coded_yuv420_inter() {
+fn av2_two_column_wide_tiles_admit_aligned_yuv420_and_padded_8_bit_inter() {
     for pixel_format in [
         PixelFormat::Yuv420p8,
         "yuv420p10le".parse().expect("valid YUV420 10-bit format"),
@@ -971,7 +971,7 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_inter() {
             ..geometry
         };
         assert_eq!(cropped.coded(), geometry);
-        assert!(
+        assert_eq!(
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
                 cropped,
                 format,
@@ -980,16 +980,21 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_inter() {
                 &reference,
                 1,
             )
-            .is_none()
+            .is_some(),
+            pixel_format == PixelFormat::Yuv420p8
         );
     }
 }
 
 #[test]
-fn av2_padded_lossless_inter_is_limited_to_narrow_four_column_planar() {
+fn av2_padded_lossless_inter_follows_planar_tile_layout() {
+    let yuv420p10le: PixelFormat = "yuv420p10le".parse().expect("10-bit YUV420 format");
     for (width, pixel_format, expected_tiles, expect_inter) in [
         (1918, PixelFormat::Yuv422p8, (4, false), true),
-        (1086, PixelFormat::Yuv420p8, (2, true), false),
+        (1086, PixelFormat::Yuv420p8, (2, true), true),
+        (1086, yuv420p10le, (2, true), false),
+        (1150, PixelFormat::Yuv420p8, (2, true), false),
+        (1086, PixelFormat::Yuv422p8, (2, true), false),
         (2054, PixelFormat::Yuv422p8, (4, true), false),
         (1918, PixelFormat::Gbrp8, (4, false), false),
         (1918, PixelFormat::Rgb24, (4, false), false),

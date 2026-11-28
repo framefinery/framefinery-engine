@@ -247,27 +247,33 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         return None;
     }
     let wide_tile = tile_layout.has_lossless_regular_inter_wide_tile();
+    let two_column_wide = tile_layout.cols == 2 && wide_tile;
+    let narrow_four_columns = tile_layout.cols == 4 && !wide_tile;
     let bounded_wide_tile = tile_layout.has_bounded_planar_wide_tile();
     let colocated_layout = match stream_format.chroma_format {
         Av2ChromaFormat::Yuv420 => {
-            (tile_layout.cols == 4 && !wide_tile)
-                || (tile_layout.cols == 2 && wide_tile)
+            narrow_four_columns
+                || two_column_wide
                 || bounded_wide_tile
         }
-        Av2ChromaFormat::Yuv422 => (tile_layout.cols == 4 && !wide_tile) || bounded_wide_tile,
+        Av2ChromaFormat::Yuv422 => narrow_four_columns || bounded_wide_tile,
         Av2ChromaFormat::Yuv444
             if matches!(input_format, PixelFormat::Gbrp8 | PixelFormat::Rgb24) =>
         {
             tile_layout.cols == 4
         }
         Av2ChromaFormat::Yuv444 if !input_format.is_rgb() => {
-            (tile_layout.cols == 4 && !wide_tile) || bounded_wide_tile
+            narrow_four_columns || bounded_wide_tile
         }
         _ => false,
     };
-    let padded_planar_layout = !input_format.is_rgb() && tile_layout.cols == 4 && !wide_tile;
+    let padded_planar_layout = !input_format.is_rgb() && narrow_four_columns;
+    let padded_yuv420_layout = input_format == PixelFormat::Yuv420p8
+        && two_column_wide
+        && tile_layout.regions[0].width != tile_layout.regions[1].width
+        && tile_layout.regions.iter().all(|tile| tile.width <= 576);
     let eligible = colocated_layout
-        && (visible_geometry.is_coded() || padded_planar_layout)
+        && (visible_geometry.is_coded() || padded_planar_layout || padded_yuv420_layout)
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
     if (tile_layout.has_four_or_more_tile_columns() || wide_tile) && !eligible {
@@ -275,14 +281,13 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     }
     let full_motion_420 = stream_format.chroma_format == Av2ChromaFormat::Yuv420
         && visible_geometry.is_coded()
-        && ((tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile));
+        && (narrow_four_columns || two_column_wide);
     let full_motion_422 = input_format
         == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth)
         && stream_format.chroma_format == Av2ChromaFormat::Yuv422
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && visible_geometry.is_coded()
-        && tile_layout.cols == 4
-        && !wide_tile;
+        && narrow_four_columns;
     let full_motion = full_motion_420 || full_motion_422;
     let colocated_only = eligible && !full_motion;
 
