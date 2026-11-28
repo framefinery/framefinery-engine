@@ -171,8 +171,7 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
   residual or intra coding path. The guarded layouts fall back to closed-loop
   keys when the profile is ineligible or colocated prediction finds no usable
   inter tile. Wider four-column layouts outside the supported range, padded
-  or cropped guarded inputs, and guarded packed RGB use that
-  fallback. The colocated profile does not use NEWMV. The existing motion
+  or cropped guarded inputs use that fallback. The colocated profile does not use NEWMV. The existing motion
   path for narrow tiles in two-column layouts, repeat handling, and GOP
   resets retain their behavior.
 - Planar YUV420, YUV422, and YUV444 at 8 and 10 bits also support a
@@ -180,9 +179,10 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
   576 pixels wide, and four columns can have one tile up to 520 pixels
   wide. The other tiles are at most 512 pixels wide. This range preserves
   the existing wider two-column YUV420 support.
-- Planar GBR8 also uses the colocated profile on uncropped four-column
-  layouts with one or two tile rows, including layouts with tiles wider
-  than 512 pixels. Packed RGB keeps the existing guard.
+- Planar GBR8 and packed RGB24 use the colocated profile on uncropped
+  four-column layouts with one or two tile rows, including layouts with
+  tiles wider than 512 pixels. Packed RGB24 keeps its public R,G,B byte
+  order and uses the same identity-coded G,B,R planes as planar GBR8.
 - VVC predictive partition/slice classification and edge geometry remain
   reference-clean for the previously covered mixed multi-CTU and 270x480
   smoke cases, with exact reconstruction. The multi-frame GOP-30 P-slice

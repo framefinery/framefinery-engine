@@ -254,7 +254,11 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
                 || bounded_wide_tile
         }
         Av2ChromaFormat::Yuv422 => (tile_layout.cols == 4 && !wide_tile) || bounded_wide_tile,
-        Av2ChromaFormat::Yuv444 if input_format == PixelFormat::Gbrp8 => tile_layout.cols == 4,
+        Av2ChromaFormat::Yuv444
+            if matches!(input_format, PixelFormat::Gbrp8 | PixelFormat::Rgb24) =>
+        {
+            tile_layout.cols == 4
+        }
         Av2ChromaFormat::Yuv444 if !input_format.is_rgb() => {
             (tile_layout.cols == 4 && !wide_tile) || bounded_wide_tile
         }
