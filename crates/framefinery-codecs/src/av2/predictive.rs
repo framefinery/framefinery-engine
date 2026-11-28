@@ -147,7 +147,7 @@ fn av2_lossy_subsampled_zero_mv_inter_tiles_bitstream_and_reconstruction_for_fra
                         frame,
                         reference_source,
                         palette_ref,
-                        false,
+                        Av2LosslessInterTrialOrder::ResidualFirst,
                     );
                     zero_mv_payload_cache.push((region.width, region.height, payload.clone()));
                     payload
@@ -251,11 +251,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     let narrow_four_columns = tile_layout.cols == 4 && !wide_tile;
     let bounded_wide_tile = tile_layout.has_bounded_planar_wide_tile();
     let colocated_layout = match stream_format.chroma_format {
-        Av2ChromaFormat::Yuv420 => {
-            narrow_four_columns
-                || two_column_wide
-                || bounded_wide_tile
-        }
+        Av2ChromaFormat::Yuv420 => narrow_four_columns || two_column_wide || bounded_wide_tile,
         Av2ChromaFormat::Yuv422 => narrow_four_columns || bounded_wide_tile,
         Av2ChromaFormat::Yuv444
             if matches!(input_format, PixelFormat::Gbrp8 | PixelFormat::Rgb24) =>
@@ -390,6 +386,13 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     )
     .ok();
     let palette_ref = palette.as_ref();
+    let trial_order = if padded_yuv420_layout && !visible_geometry.is_coded() {
+        Av2LosslessInterTrialOrder::IntraFirstBoundedResidual
+    } else if full_motion && motion_map.is_some() {
+        Av2LosslessInterTrialOrder::ResidualFirstBoundedIntra
+    } else {
+        Av2LosslessInterTrialOrder::ResidualFirst
+    };
     let tile_payloads = tile_workers::map_av2_tile_jobs(tile_layout.tile_count(), |index| {
         av2_lossless_predictive_tile_payload_for_mode(
             tile_layout.regions[index],
@@ -400,7 +403,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
             frame,
             reference,
             palette_ref,
-            full_motion && motion_map.is_some(),
+            trial_order,
         )
     });
 
@@ -443,6 +446,13 @@ enum Av2PredictiveTileMode {
     Intra,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Av2LosslessInterTrialOrder {
+    ResidualFirst,
+    ResidualFirstBoundedIntra,
+    IntraFirstBoundedResidual,
+}
+
 fn av2_lossless_predictive_tile_payload_for_mode(
     region: Av2TileRegion,
     tile_mode: &Av2PredictiveTileMode,
@@ -452,7 +462,7 @@ fn av2_lossless_predictive_tile_payload_for_mode(
     frame: &[u8],
     reference: &[u8],
     palette: Option<&Av2LumaPalette444>,
-    bound_intra_trial: bool,
+    trial_order: Av2LosslessInterTrialOrder,
 ) -> entropy::Av2EntropyPayload {
     match tile_mode {
         Av2PredictiveTileMode::ZeroMv => {
@@ -490,7 +500,8 @@ fn av2_lossless_predictive_tile_payload_for_mode(
             residual_blocks,
         } => {
             let mut scratch_reconstruction = Vec::new();
-            let residual_payload =
+            let mut trial = |blocks: &Av2LosslessInterTileBlockModes, byte_limit| {
+                scratch_reconstruction.clear();
                 av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_with_fields(
                     region,
                     profile,
@@ -501,11 +512,37 @@ fn av2_lossless_predictive_tile_payload_for_mode(
                     reference,
                     &mut scratch_reconstruction,
                     palette,
-                    residual_blocks,
+                    blocks,
                     false,
-                    None,
+                    byte_limit,
                 )
-                .expect("unbounded residual trial completes");
+            };
+            if trial_order == Av2LosslessInterTrialOrder::IntraFirstBoundedResidual {
+                let intra_payload =
+                    trial(intra_blocks, None).expect("unbounded intra trial completes");
+                let decisive_limit = av2_lossless_decisive_residual_byte_limit(
+                    region,
+                    stream_format.chroma_format,
+                    stream_format.bit_depth,
+                );
+                // Strictly exceeding both limits rules out the residual
+                // shortcut and the finalized rate comparison, including ties.
+                let bound = decisive_limit.max(intra_payload.bytes.len());
+                if let Some(residual_payload) =
+                    trial(residual_blocks, Some(bound)).filter(|payload| {
+                        av2_lossless_residual_beats_intra(
+                            av2_entropy_payload_rate_key(payload),
+                            av2_entropy_payload_rate_key(&intra_payload),
+                            decisive_limit,
+                        )
+                    })
+                {
+                    return residual_payload;
+                }
+                return intra_payload;
+            }
+            let residual_payload =
+                trial(residual_blocks, None).expect("unbounded residual trial completes");
             if av2_lossless_residual_payload_is_decisive(
                 &residual_payload,
                 region,
@@ -515,23 +552,11 @@ fn av2_lossless_predictive_tile_payload_for_mode(
                 return residual_payload;
             }
 
-            scratch_reconstruction.clear();
-            let Some(intra_payload) =
-                av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_with_fields(
-                    region,
-                    profile,
-                    geometry,
-                    stream_format.chroma_format,
-                    stream_format.bit_depth,
-                    frame,
-                    reference,
-                    &mut scratch_reconstruction,
-                    palette,
-                    intra_blocks,
-                    false,
-                    bound_intra_trial.then_some(residual_payload.bytes.len()),
-                )
-            else {
+            let Some(intra_payload) = trial(
+                intra_blocks,
+                (trial_order == Av2LosslessInterTrialOrder::ResidualFirstBoundedIntra)
+                    .then_some(residual_payload.bytes.len()),
+            ) else {
                 return residual_payload;
             };
             if av2_entropy_payload_rate_key(&residual_payload)
@@ -563,6 +588,38 @@ fn av2_entropy_payload_rate_key(payload: &entropy::Av2EntropyPayload) -> (usize,
     (payload.bytes.len(), payload.symbol_bits)
 }
 
+fn av2_lossless_residual_beats_intra(
+    residual_rate: (usize, usize),
+    intra_rate: (usize, usize),
+    decisive_limit: usize,
+) -> bool {
+    residual_rate.0 <= decisive_limit || residual_rate < intra_rate
+}
+
+#[cfg(test)]
+#[test]
+fn bounded_residual_trial_preserves_decisive_override_and_final_rate_order() {
+    let decisive_limit = 100;
+    for (residual, intra, wins) in [
+        ((100, 8), (90, 1), true),
+        ((101, 8), (90, 1), false),
+        ((101, 9), (102, 1), true),
+        ((110, 8), (110, 9), true),
+        ((110, 9), (110, 8), false),
+        ((110, 9), (110, 9), false),
+        ((111, 8), (110, 9), false),
+    ] {
+        assert_eq!(
+            av2_lossless_residual_beats_intra(residual, intra, decisive_limit),
+            wins,
+            "residual {residual:?}, intra {intra:?}"
+        );
+        if residual.0 > decisive_limit.max(intra.0) {
+            assert!(!wins);
+        }
+    }
+}
+
 const AV2_LOSSLESS_RESIDUAL_SHORTCUT_SOURCE_DENOMINATOR: usize = 32;
 
 fn av2_lossless_residual_payload_is_decisive(
@@ -571,6 +628,15 @@ fn av2_lossless_residual_payload_is_decisive(
     chroma_format: Av2ChromaFormat,
     bit_depth: SampleBitDepth,
 ) -> bool {
+    payload.bytes.len()
+        <= av2_lossless_decisive_residual_byte_limit(region, chroma_format, bit_depth)
+}
+
+fn av2_lossless_decisive_residual_byte_limit(
+    region: Av2TileRegion,
+    chroma_format: Av2ChromaFormat,
+    bit_depth: SampleBitDepth,
+) -> usize {
     let chroma_samples = match chroma_format {
         Av2ChromaFormat::Yuv420 => region.width * region.height / 2,
         Av2ChromaFormat::Yuv422 => region.width * region.height,
@@ -578,7 +644,7 @@ fn av2_lossless_residual_payload_is_decisive(
     };
     let source_bytes =
         (region.width * region.height + chroma_samples) * bit_depth.bytes_per_sample();
-    payload.bytes.len() * AV2_LOSSLESS_RESIDUAL_SHORTCUT_SOURCE_DENOMINATOR <= source_bytes
+    source_bytes / AV2_LOSSLESS_RESIDUAL_SHORTCUT_SOURCE_DENOMINATOR
 }
 
 fn uniform_lossless_tile_motion(
