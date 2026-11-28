@@ -2324,10 +2324,15 @@ fn av2_bounded_planar_width_uses_realized_tile_widths_and_keeps_other_guards() {
         for (width, should_admit) in [
             (1032, true),
             (1088, true),
-            (1096, chroma == 420),
+            (1096, true),
+            (1152, true),
+            (1912, true),
+            (1920, true),
             (2048, true),
             (2056, true),
-            (2064, false),
+            (2064, true),
+            (2560, true),
+            (2568, false),
             (2054, false),
         ] {
             let visible = Av2VideoGeometry { width, height: 72 };
@@ -2356,5 +2361,5 @@ fn av2_bounded_planar_width_uses_realized_tile_widths_and_keeps_other_guards() {
     let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(two_rows);
     assert_eq!((layout.cols, layout.rows), (4, 2));
     assert!(layout.has_lossless_regular_inter_wide_tile());
-    assert!(!layout.has_bounded_planar_wide_tile());
+    assert!(layout.has_bounded_planar_wide_tile());
 }

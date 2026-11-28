@@ -231,20 +231,17 @@ impl Av2TileLayout {
     }
 
     fn has_bounded_planar_wide_tile(&self) -> bool {
-        if self.rows != 1 {
-            return false;
-        }
         let regular_width = AV2_MVP_SUPERBLOCK_SIZE * 8;
         let largest_width = match self.cols {
-            2 => regular_width + AV2_MVP_SUPERBLOCK_SIZE,
-            4 => regular_width + AV2_CODED_DIMENSION_GRANULARITY,
+            2 => 960,
+            4 => 640,
             _ => return false,
         };
-        // Keep one wide tile in the proven range. In particular, a second
-        // wide tile does not enter the uneven two-column profile.
-        let mut wide_tiles = self.regions.iter().filter(|region| region.width > regular_width);
-        wide_tiles.next().is_some_and(|tile| tile.width <= largest_width)
-            && wide_tiles.next().is_none()
+        self.regions
+            .iter()
+            .map(|region| region.width)
+            .max()
+            .is_some_and(|width| width > regular_width && width <= largest_width)
     }
 
     fn tile_count(&self) -> usize {
