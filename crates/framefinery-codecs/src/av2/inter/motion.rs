@@ -893,21 +893,19 @@ mod tests {
             block_index: 1,
         }];
 
-        assert!(
-            hash_index_candidate(
-                &simulated_collision,
-                &[],
-                layout,
-                &current,
-                &reference,
-                2,
-                0,
-                0,
-                0,
-                0
-            )
-            .is_none()
-        );
+        assert!(hash_index_candidate(
+            &simulated_collision,
+            &[],
+            layout,
+            &current,
+            &reference,
+            2,
+            0,
+            0,
+            0,
+            0
+        )
+        .is_none());
     }
 
     #[test]
