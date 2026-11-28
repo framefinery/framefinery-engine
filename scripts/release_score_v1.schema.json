@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FrameFinery release score v1 input or trust registry",
+  "oneOf": [{"$ref": "#/$defs/input"}, {"$ref": "#/$defs/registry"}],
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "text": {"type": "string", "pattern": "\\S"},
+    "positiveInt": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "check": {"enum": ["pass", "fail", "pending"]},
+    "axis": {"enum": ["luma", "chroma_u", "chroma_v", "temporal", "local_screen"]},
+    "input": {
+      "type": "object", "additionalProperties": false, "required": ["version", "rows"],
+      "properties": {
+        "version": {"const": "framefinery-release-score/v1"},
+        "rows": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/row"}}
+      }
+    },
+    "row": {
+      "type": "object", "additionalProperties": false,
+      "required": ["identity", "candidate_binary_sha256", "comparisons"],
+      "properties": {
+        "identity": {"$ref": "#/$defs/identity"},
+        "candidate_binary_sha256": {"$ref": "#/$defs/digest"},
+        "comparisons": {
+          "type": "object", "additionalProperties": false, "required": ["parent", "fixed"],
+          "properties": {"parent": {"$ref": "#/$defs/comparison"}, "fixed": {"$ref": "#/$defs/comparison"}}
+        }
+      }
+    },
+    "identity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "source_sha256", "codec", "mode", "width", "height", "format",
+                   "fps_num", "fps_den", "start_frame", "frames", "settings_sha256"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"}, "source_sha256": {"$ref": "#/$defs/digest"},
+        "codec": {"enum": ["av2", "vvc"]}, "mode": {"enum": ["lossless", "lossy"]},
+        "width": {"$ref": "#/$defs/positiveInt"}, "height": {"$ref": "#/$defs/positiveInt"},
+        "format": {"$ref": "#/$defs/text"}, "settings_sha256": {"$ref": "#/$defs/digest"},
+        "fps_num": {"$ref": "#/$defs/positiveInt"}, "fps_den": {"$ref": "#/$defs/positiveInt"},
+        "start_frame": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "frames": {"$ref": "#/$defs/positiveInt"}
+      }
+    },
+    "comparison": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["status", "reason"],
+          "properties": {"status": {"const": "unavailable"}, "reason": {"$ref": "#/$defs/text"}}
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "reference_binary_sha256", "evidence_sha256", "checks", "pairs"],
+          "properties": {
+            "status": {"const": "paired"}, "reference_binary_sha256": {"$ref": "#/$defs/digest"},
+            "evidence_sha256": {"$ref": "#/$defs/digest"}, "checks": {"$ref": "#/$defs/checks"},
+            "pairs": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/pair"}},
+            "quality": {"$ref": "#/$defs/quality"}
+          }
+        }
+      ]
+    },
+    "checks": {
+      "type": "object", "additionalProperties": false,
+      "required": ["correctness", "full_reference", "required_features", "resource_guards",
+                   "matched_window", "resource_comparable"],
+      "properties": {
+        "correctness": {"$ref": "#/$defs/check"}, "full_reference": {"$ref": "#/$defs/check"},
+        "required_features": {"$ref": "#/$defs/check"}, "resource_guards": {"$ref": "#/$defs/check"},
+        "matched_window": {"$ref": "#/$defs/check"}, "resource_comparable": {"$ref": "#/$defs/check"},
+        "lossless_exact": {"$ref": "#/$defs/check"}
+      }
+    },
+    "pair": {
+      "type": "object", "additionalProperties": false, "required": ["ordinal", "samples"],
+      "properties": {
+        "ordinal": {"$ref": "#/$defs/positiveInt"},
+        "samples": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/sample"}}
+      }
+    },
+    "sample": {
+      "type": "object", "additionalProperties": false,
+      "required": ["role", "encoded_bits", "user_seconds", "receipt_sha256"],
+      "properties": {
+        "role": {"enum": ["old", "new"]}, "encoded_bits": {"$ref": "#/$defs/positiveInt"},
+        "user_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 9007199254740991},
+        "receipt_sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "quality": {
+      "type": "object", "additionalProperties": false,
+      "required": ["method", "plan_sha256", "evidence_sha256", "predeclared", "checks"],
+      "properties": {
+        "method": {"enum": ["equivalent-measured-point", "measured-point-in-overlapping-rd-support"]},
+        "plan_sha256": {"$ref": "#/$defs/digest"}, "evidence_sha256": {"$ref": "#/$defs/digest"},
+        "predeclared": {"type": "boolean"},
+        "checks": {
+          "type": "object", "additionalProperties": false,
+          "required": ["luma", "chroma_u", "chroma_v", "temporal", "local_screen"],
+          "properties": {
+            "luma": {"$ref": "#/$defs/qualityCheck"}, "chroma_u": {"$ref": "#/$defs/qualityCheck"},
+            "chroma_v": {"$ref": "#/$defs/qualityCheck"}, "temporal": {"$ref": "#/$defs/qualityCheck"},
+            "local_screen": {"$ref": "#/$defs/qualityCheck"}
+          }
+        },
+        "rd_support": {
+          "type": "object", "additionalProperties": false, "required": ["axis", "old", "new"],
+          "properties": {
+            "axis": {"$ref": "#/$defs/axis"},
+            "old": {"$ref": "#/$defs/range"}, "new": {"$ref": "#/$defs/range"}
+          }
+        }
+      }
+    },
+    "range": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}},
+    "qualityCheck": {
+      "type": "object", "additionalProperties": false,
+      "required": ["metric", "unit", "old", "new", "max_abs_delta", "risk"],
+      "properties": {
+        "metric": {"$ref": "#/$defs/text"}, "unit": {"$ref": "#/$defs/text"},
+        "old": {"type": "number"}, "new": {"type": "number"},
+        "max_abs_delta": {"type": "number", "minimum": 0}, "risk": {"$ref": "#/$defs/check"}
+      }
+    },
+    "registry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "attestations", "exceptions"],
+      "properties": {
+        "version": {"const": "framefinery-release-score-trust/v1"},
+        "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}},
+        "exceptions": {"type": "array", "items": {"$ref": "#/$defs/exception"}}
+      }
+    },
+    "attestation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["comparison_sha256", "receipt_sha256", "reviewer"],
+      "properties": {
+        "comparison_sha256": {"$ref": "#/$defs/digest"}, "receipt_sha256": {"$ref": "#/$defs/digest"},
+        "reviewer": {"$ref": "#/$defs/text"}
+      }
+    },
+    "exception": {
+      "type": "object", "additionalProperties": false,
+      "required": ["comparison_sha256", "receipt_sha256", "reviewer", "decision", "scope"],
+      "properties": {
+        "comparison_sha256": {"$ref": "#/$defs/digest"}, "receipt_sha256": {"$ref": "#/$defs/digest"},
+        "reviewer": {"$ref": "#/$defs/text"},
+        "decision": {"enum": ["accept-exact-tradeoff", "hold-exact-tradeoff"]},
+        "scope": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}

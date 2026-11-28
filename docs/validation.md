@@ -504,6 +504,10 @@ checkpoint is considered complete. Keep logs under
 `verification/generated/agent_scratch/` or the validation log directory; do
 not use a system temporary directory for large media artifacts.
 
+[Advisory release scoring](release-scoring.md) is available through
+`make release-score` for explicitly supplied, independently reviewed paired
+receipts. It leaves the release gate and the diagnostic table below unchanged.
+
 For version-to-version performance tracking, run:
 
 ```sh

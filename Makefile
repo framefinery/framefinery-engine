@@ -268,7 +268,7 @@ CODE_BROWSER_PROFILE_FLAG := $(if $(strip $(CODE_BROWSER_PROFILE_JSON)),--profil
 GEOMETRY_SWEEP_AV2_SETTINGS_FLAG := $(foreach setting,$(GEOMETRY_SWEEP_AV2_SETTINGS),--setting $(setting))
 GPROF_PROFILE_SETTINGS_FLAG := $(foreach setting,$(GPROF_PROFILE_SETTINGS),--set "$(setting)")
 
-.PHONY: help check-tools fmt fmt-check check feature-matrix dead-code-audit dependency-audit clippy-perf test doc api-docs api-docs-strict package-list build debug run code-browser wasm-check wasm-build wasm-screen-demo reference-list reference-setup test-vector-sets test-vectors validate-set validate-release-aomctc pre-release-validation release-performance-table compare-compression benchmark-encode-matrix benchmark-external-encoders benchmark-external-driver-list bench-av2-micro bench-vvc-micro build-pgo llvm-vector-remarks profile-hotspots profile-vvc-hotspots summarize-hotspots summarize-vvc-hotspots validate-geometry-sweep profile-av2-i-lossless regression clean release-check ci ci-encode-smoke
+.PHONY: help check-tools fmt fmt-check check feature-matrix dead-code-audit dependency-audit clippy-perf test doc api-docs api-docs-strict package-list build debug run code-browser wasm-check wasm-build wasm-screen-demo reference-list reference-setup test-vector-sets test-vectors validate-set validate-release-aomctc pre-release-validation release-performance-table release-score compare-compression benchmark-encode-matrix benchmark-external-encoders benchmark-external-driver-list bench-av2-micro bench-vvc-micro build-pgo llvm-vector-remarks profile-hotspots profile-vvc-hotspots summarize-hotspots summarize-vvc-hotspots validate-geometry-sweep profile-av2-i-lossless regression clean release-check ci ci-encode-smoke
 
 help:
 	@printf '%s\n' \
@@ -347,6 +347,7 @@ help:
 		'                         Set ENCODE_MATRIX_CLEANUP_OUTPUT=1 to remove successful bitstreams' \
 		'                         Set ENCODE_MATRIX_CLEANUP_VECTORS=1 to remove generated input vectors' \
 		'                         Set ENCODE_MATRIX_WRITE_RECON=1 to keep raw recon artifacts/checksums' \
+		'  make release-score    Score explicitly supplied reviewed matched measurements' \
 		'  make release-performance-table' \
 		'                         Generate the versioned release fps/bitrate/PSNR table' \
 		'                         Uses RELEASE_PERFORMANCE_FRAMES=50 and cleans bitstreams by default' \
@@ -506,6 +507,10 @@ compare-compression: build
 
 benchmark-encode-matrix: build
 	$(PYTHON) scripts/benchmark_encode_matrix.py "$(ENCODE_MATRIX_SET)" --ff "$(abspath $(BUILD_BINARY))" --set-dir "$(VALIDATION_SET_DIR)" --vector-dir "$(VALIDATION_OUT_DIR)" --out-dir "$(ENCODE_MATRIX_OUT_DIR)" --av2-lossy-qp "$(ENCODE_MATRIX_AV2_LOSSY_QP)" --vvc-lossy-qp "$(ENCODE_MATRIX_VVC_LOSSY_QP)" $(ENCODE_MATRIX_VVC_FAST_SEARCH_FLAG) $(ENCODE_MATRIX_RUN_FLAG) $(ENCODE_MATRIX_CODECS_FLAG) $(ENCODE_MATRIX_MODES_FLAG) $(ENCODE_MATRIX_BASELINE_FLAG) $(ENCODE_MATRIX_LIMIT_FLAG) $(ENCODE_MATRIX_FRAMES_FLAG) $(ENCODE_MATRIX_AV2_GOP_FLAG) $(ENCODE_MATRIX_VVC_GOP_FLAG) $(ENCODE_MATRIX_DIRECT_SOURCE_FILES_FLAG) $(ENCODE_MATRIX_WRITE_RECON_FLAG) $(ENCODE_MATRIX_CLEANUP_RECON_FLAG) $(ENCODE_MATRIX_CLEANUP_OUTPUT_FLAG) $(ENCODE_MATRIX_CLEANUP_VECTORS_FLAG) $(ENCODE_MATRIX_FAIL_ON_REGRESS_FLAG)
+
+release-score:
+	@test -n "$(RELEASE_SCORE_INPUT)" -a -n "$(RELEASE_SCORE_TRUST)" -a -n "$(RELEASE_SCORE_TRUST_SHA256)" || { 		printf '%s\n' 'Set RELEASE_SCORE_INPUT, RELEASE_SCORE_TRUST and RELEASE_SCORE_TRUST_SHA256.' >&2; exit 2; }
+	$(PYTHON) scripts/release_score.py "$(RELEASE_SCORE_INPUT)" --trust "$(RELEASE_SCORE_TRUST)" 		--trust-sha256 "$(RELEASE_SCORE_TRUST_SHA256)" $(if $(RELEASE_SCORE_OUTPUT),--output "$(RELEASE_SCORE_OUTPUT)")
 
 release-performance-table: build
 	@test -n "$(AOMCTC_ROOT)" || { printf '%s\n' 'error: AOMCTC_ROOT=/path/to/aomctc is required'; exit 2; }
