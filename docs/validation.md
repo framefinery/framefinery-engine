@@ -124,6 +124,24 @@ Keep empirical scripts, manifests, inputs, results, comparisons and prior/reject
 records outside the checkout and Git. Portable policy and behavioral regressions
 belong in Git. Stop for independent review with remaining gaps explicit.
 
+## Investigate escaped conformance failures
+
+When an independently decoded output fails at a publicly reachable setting,
+retain the original command, source interval, encoder and decoder identities,
+first failing output, and complete logs. Record the first observed bad build
+and last comparable good build, or mark that bound unknown. Follow the
+effective setting through public dispatch and the writer. Use history searches
+and blame to distinguish introduction, reachability, and later propagation.
+A source path that could fail is separate evidence from an actual bad run.
+
+Trace the earliest decoder disagreement with a pinned reference and bind any
+fix to a narrow red/green regression that runs in the normal required-reference
+route. For a setting boundary, cover both sides and the affected frame classes,
+formats or depths and context resets. Retain an adjacent previously passing
+control and compare reconstruction bytes. Check which default workflow missed
+the case, what the new normal-path test exercises, and its measured cost.
+Keep machine-specific incident and experiment records outside Git.
+
 ## Release validation checklist
 
 Run these commands from the checkout. Keep generated evidence in the requested
