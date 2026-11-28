@@ -33,7 +33,8 @@ impl Av2Black444TilePlan {
         lossless: &mut Av2LosslessSubsampledTileState<'_>,
         reference: &[u8],
         palette: Option<&Av2LumaPalette444>,
-    ) {
+        byte_limit: Option<usize>,
+    ) -> bool {
         let mut partition_context =
             Av2PartitionContext::new(self.visible_rows_mi, self.visible_cols_mi);
         let mut txb_contexts =
@@ -52,7 +53,12 @@ impl Av2Black444TilePlan {
             Av2InterModeContext::new(self.visible_rows_mi, self.visible_cols_mi);
         let mut mode_cache: Option<(Av2TileDecision, Av2LosslessSubsampledModeDecision)> = None;
         let mut active_inter_leaf: Option<Av2ActiveInterLeaf> = None;
-        for decision in &self.decisions {
+        for (index, decision) in self.decisions.iter().enumerate() {
+            // Committed bytes cannot shrink. Strict comparison preserves ties.
+            if index % 128 == 0 && byte_limit.is_some_and(|limit| writer.committed_bytes() > limit)
+            {
+                return false;
+            }
             match decision.kind {
                 Av2TileDecisionKind::Partition(partition) => {
                     active_inter_leaf = None;
@@ -484,6 +490,7 @@ impl Av2Black444TilePlan {
                 }
             }
         }
+        true
     }
 
     fn write_lossless_new_mv_inter_entropy(

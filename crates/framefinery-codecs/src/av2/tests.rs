@@ -1057,6 +1057,43 @@ fn av2_four_column_yuv444_colocated_inter_reconstructs_exactly() {
 }
 
 #[test]
+fn av2_lossless_mixed_intra_cutoff_preserves_equal_byte_candidate() {
+    let geometry = Av2VideoGeometry {
+        width: 64,
+        height: 64,
+    };
+    let format = Av2StreamFormat::yuv420_8();
+    let reference = vec![128; Picture::expected_len(64, 64, PixelFormat::Yuv420p8)];
+    let current: Vec<_> = (0..reference.len())
+        .map(|index| (index * 151 + index / 37) as u8)
+        .collect();
+    let blocks =
+        Av2LosslessInterTileBlockModes::new(8, 8, vec![Av2LosslessInterBlockMode::Intra; 64]);
+    let encode = |limit| {
+        let mut scratch = vec![0; current.len()];
+        av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_with_fields(
+            Av2TileRegion::root(geometry),
+            Av2Black444MvpProfile::current(),
+            geometry,
+            format.chroma_format,
+            format.bit_depth,
+            &current,
+            &reference,
+            &mut scratch,
+            None,
+            &blocks,
+            false,
+            limit,
+        )
+    };
+    let complete = encode(None).expect("unbounded trial");
+    let tied = encode(Some(complete.bytes.len())).expect("equal byte length must complete");
+    assert_eq!(tied.bytes, complete.bytes);
+    assert_eq!(tied.symbol_bits, complete.symbol_bits);
+    assert!(encode(Some(0)).is_none());
+}
+
+#[test]
 fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
     let geometry = Av2VideoGeometry {
         width: 16,
@@ -1087,7 +1124,9 @@ fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
         None,
         &block_modes,
         true,
-    );
+        None,
+    )
+    .expect("unbounded test trial completes");
 
     assert_eq!(reconstructed, current);
     let fields = &payload.fields;

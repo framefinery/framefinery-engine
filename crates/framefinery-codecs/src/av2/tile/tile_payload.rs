@@ -439,7 +439,8 @@ pub(crate) fn av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_wit
     palette: Option<&Av2LumaPalette444>,
     block_modes: &Av2LosslessInterTileBlockModes,
     record_fields: bool,
-) -> Av2EntropyPayload {
+    byte_limit: Option<usize>,
+) -> Option<Av2EntropyPayload> {
     let plan = Av2Black444TilePlan::for_region_with_inter_partition_modes(
         region,
         profile,
@@ -457,16 +458,19 @@ pub(crate) fn av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_wit
         source,
         recon,
     );
-    plan.write_lossless_mixed_inter_intra_entropy(
+    if !plan.write_lossless_mixed_inter_intra_entropy(
         &mut writer,
         1,
         block_modes,
         &mut lossless,
         reference,
         palette,
-    );
+        byte_limit,
+    ) {
+        return None;
+    }
     lossless.copy_source_to_recon_region();
-    writer.finish()
+    Some(writer.finish())
 }
 
 pub(crate) fn av2_lossy_fixed_inter_intra_tile_entropy_payload_for_region_with_fields(

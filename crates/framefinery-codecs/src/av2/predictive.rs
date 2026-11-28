@@ -147,6 +147,7 @@ fn av2_lossy_subsampled_zero_mv_inter_tiles_bitstream_and_reconstruction_for_fra
                         frame,
                         reference_source,
                         palette_ref,
+                        false,
                     );
                     zero_mv_payload_cache.push((region.width, region.height, payload.clone()));
                     payload
@@ -382,6 +383,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
             frame,
             reference,
             palette_ref,
+            motion_map.is_some(),
         )
     });
 
@@ -433,6 +435,7 @@ fn av2_lossless_predictive_tile_payload_for_mode(
     frame: &[u8],
     reference: &[u8],
     palette: Option<&Av2LumaPalette444>,
+    bound_intra_trial: bool,
 ) -> entropy::Av2EntropyPayload {
     match tile_mode {
         Av2PredictiveTileMode::ZeroMv => {
@@ -483,7 +486,9 @@ fn av2_lossless_predictive_tile_payload_for_mode(
                     palette,
                     residual_blocks,
                     false,
-                );
+                    None,
+                )
+                .expect("unbounded residual trial completes");
             if av2_lossless_residual_payload_is_decisive(
                 &residual_payload,
                 region,
@@ -494,7 +499,7 @@ fn av2_lossless_predictive_tile_payload_for_mode(
             }
 
             scratch_reconstruction.clear();
-            let intra_payload =
+            let Some(intra_payload) =
                 av2_lossless_mixed_inter_intra_tile_entropy_payload_for_region_with_fields(
                     region,
                     profile,
@@ -507,7 +512,11 @@ fn av2_lossless_predictive_tile_payload_for_mode(
                     palette,
                     intra_blocks,
                     false,
-                );
+                    bound_intra_trial.then_some(residual_payload.bytes.len()),
+                )
+            else {
+                return residual_payload;
+            };
             if av2_entropy_payload_rate_key(&residual_payload)
                 < av2_entropy_payload_rate_key(&intra_payload)
             {

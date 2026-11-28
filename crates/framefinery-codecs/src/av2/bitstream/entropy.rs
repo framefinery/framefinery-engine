@@ -401,6 +401,10 @@ impl Av2EntropyWriter {
         }
     }
 
+    pub(crate) fn committed_bytes(&self) -> usize {
+        self.precarry.bytes.len()
+    }
+
     pub fn finish(mut self) -> Av2EntropyPayload {
         let mut e = ((self.low + 0x3fff) & !0x3fff) | 0x4000;
         let mut c = self.cnt;
