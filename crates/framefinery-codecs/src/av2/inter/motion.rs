@@ -77,6 +77,7 @@ pub(crate) struct Av2LosslessMotionStats {
     pub(crate) out_of_bounds_candidates: usize,
     pub(crate) hash_rejected_candidates: usize,
     pub(crate) exact_candidate_checks: usize,
+    pub(crate) local_search_skipped_absent_hash: usize,
     pub(crate) selected_zero_mv_blocks: usize,
     pub(crate) selected_neighbor_mv_blocks: usize,
     pub(crate) selected_local_search_blocks: usize,
@@ -222,7 +223,7 @@ fn build_lossless_motion_map_with_regions(
     }
 
     let mut reference_hashes = vec![AV2_REFERENCE_HASH_UNSET; blocks_wide * blocks_high];
-    let mut reference_hash_index = None;
+    let mut reference_hash_index: Option<Av2ReferenceHashIndex> = None;
     let mut candidates = Vec::with_capacity(48);
     for block_y in 0..blocks_high {
         for block_x in 0..blocks_wide {
@@ -265,8 +266,13 @@ fn build_lossless_motion_map_with_regions(
             );
             if selected.is_none() {
                 if let Some(hash_index) = reference_hash_index.as_ref() {
+                    let Some(bucket) = hash_index.bucket(current_hash) else {
+                        // The complete index covers every aligned block the local search can use.
+                        stats.local_search_skipped_absent_hash += 1;
+                        continue;
+                    };
                     if let Some(candidate) = hash_index_candidate(
-                        hash_index,
+                        bucket,
                         &candidates,
                         layout,
                         current,
@@ -276,7 +282,6 @@ fn build_lossless_motion_map_with_regions(
                         block_y,
                         x0,
                         y0,
-                        current_hash,
                     ) {
                         stats.candidate_checks += 1;
                         stats.exact_candidate_checks += 1;
@@ -316,19 +321,20 @@ fn build_lossless_motion_map_with_regions(
                         blocks_high,
                     )
                 });
-                if let Some(candidate) = hash_index_candidate(
-                    hash_index,
-                    &candidates,
-                    layout,
-                    current,
-                    reference,
-                    blocks_wide,
-                    block_x,
-                    block_y,
-                    x0,
-                    y0,
-                    current_hash,
-                ) {
+                if let Some(candidate) = hash_index.bucket(current_hash).and_then(|bucket| {
+                    hash_index_candidate(
+                        bucket,
+                        &candidates,
+                        layout,
+                        current,
+                        reference,
+                        blocks_wide,
+                        block_x,
+                        block_y,
+                        x0,
+                        y0,
+                    )
+                }) {
                     stats.candidate_checks += 1;
                     stats.exact_candidate_checks += 1;
                     record_selected_motion(&mut stats, candidate.source);
@@ -403,7 +409,7 @@ fn build_reference_hash_index(
 
 #[allow(clippy::too_many_arguments)]
 fn hash_index_candidate(
-    hash_index: &Av2ReferenceHashIndex,
+    bucket: &[Av2ReferenceHashEntry],
     already_tested: &[Av2MotionCandidate],
     layout: Av2PlanarYuvLayout,
     current: &[u8],
@@ -413,9 +419,7 @@ fn hash_index_candidate(
     block_y: usize,
     x0: usize,
     y0: usize,
-    current_hash: u64,
 ) -> Option<Av2MotionCandidate> {
-    let bucket = hash_index.bucket(current_hash)?;
     if bucket.len() > AV2_LOSSLESS_ME_HASH_BUCKET_LIMIT {
         return None;
     }
@@ -818,6 +822,92 @@ mod tests {
         );
         assert_eq!(map.stats().selected_inter_blocks(), 1);
         assert_eq!(map.stats().selected_hash_index_blocks, 1);
+    }
+
+    #[test]
+    fn absent_hash_skips_local_search_only_after_index_is_built() {
+        let geometry = Av2VideoGeometry {
+            width: 16,
+            height: 16,
+        };
+        let chroma_format = Av2ChromaFormat::Yuv420;
+        let bit_depth = SampleBitDepth::new(8).expect("8-bit depth is supported");
+        let reference = vec![32; block_pattern_frame(geometry, chroma_format, bit_depth).len()];
+        let current = vec![211; reference.len()];
+
+        let map =
+            build_lossless_motion_map(&current, &reference, geometry, chroma_format, bit_depth)
+                .expect("nonmatching frames should produce an empty motion map");
+        let stats = map.stats();
+        assert_eq!(stats.total_blocks, 4);
+        assert_eq!(stats.selected_inter_blocks(), 0);
+        assert_eq!(stats.local_search_skipped_absent_hash, 3);
+        assert!(stats.candidate_checks > stats.total_blocks);
+    }
+
+    #[test]
+    fn oversized_hash_bucket_preserves_local_fallback() {
+        let geometry = Av2VideoGeometry {
+            width: 96,
+            height: 16,
+        };
+        let chroma_format = Av2ChromaFormat::Yuv420;
+        let bit_depth = SampleBitDepth::new(8).expect("8-bit depth is supported");
+        let mut reference = vec![32; block_pattern_frame(geometry, chroma_format, bit_depth).len()];
+        for row in reference.chunks_exact_mut(96).take(8) {
+            row[8..16].fill(99);
+        }
+        let mut current = vec![32; reference.len()];
+        for row in current.chunks_exact_mut(96).take(8) {
+            row[..8].fill(211);
+        }
+
+        let map =
+            build_lossless_motion_map(&current, &reference, geometry, chroma_format, bit_depth)
+                .expect("local fallback should search an oversized bucket");
+        assert!(map.candidate_at(0, 0).is_none());
+        assert_eq!(
+            map.candidate_at(8, 0).expect("local exact match").mv,
+            Av2MotionVector {
+                row_px: 0,
+                col_px: -8
+            }
+        );
+        assert_eq!(map.stats().selected_local_search_blocks, 1);
+    }
+
+    #[test]
+    fn present_hash_bucket_still_requires_equal_samples() {
+        let geometry = Av2VideoGeometry {
+            width: 16,
+            height: 8,
+        };
+        let chroma_format = Av2ChromaFormat::Yuv420;
+        let bit_depth = SampleBitDepth::new(8).expect("8-bit depth is supported");
+        let layout =
+            Av2PlanarYuvLayout::new(geometry, chroma_format, bit_depth).expect("planar layout");
+        let reference = vec![32; block_pattern_frame(geometry, chroma_format, bit_depth).len()];
+        let current = vec![211; reference.len()];
+        let simulated_collision = [Av2ReferenceHashEntry {
+            hash: 0,
+            block_index: 1,
+        }];
+
+        assert!(
+            hash_index_candidate(
+                &simulated_collision,
+                &[],
+                layout,
+                &current,
+                &reference,
+                2,
+                0,
+                0,
+                0,
+                0
+            )
+            .is_none()
+        );
     }
 
     #[test]
