@@ -276,7 +276,14 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     let full_motion_420 = stream_format.chroma_format == Av2ChromaFormat::Yuv420
         && visible_geometry.is_coded()
         && ((tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile));
-    let colocated_only = eligible && !full_motion_420;
+    let full_motion_422 = input_format == PixelFormat::Yuv422p8
+        && stream_format.chroma_format == Av2ChromaFormat::Yuv422
+        && stream_format.bit_depth.bits() == 8
+        && visible_geometry.is_coded()
+        && tile_layout.cols == 4
+        && !wide_tile;
+    let full_motion = full_motion_420 || full_motion_422;
+    let colocated_only = eligible && !full_motion;
 
     let mut zero_mv_tiles = Vec::with_capacity(tile_layout.tile_count());
     let mut motion_search_regions = Vec::new();
@@ -387,7 +394,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
             frame,
             reference,
             palette_ref,
-            full_motion_420 && motion_map.is_some(),
+            full_motion && motion_map.is_some(),
         )
     });
 

@@ -162,18 +162,17 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
 
 ## Current blockers and next experiments
 
-- AV2 lossless regular inter supports a colocated-only profile for planar
-  YUV420, YUV422 and YUV444 at 8 and 10 bits with one or two tile rows.
-  Four-column layouts with tiles at most 512 pixels wide support right and
-  bottom padding to the coded canvas. YUV420 also supports uncropped
-  two-column layouts with a tile wider than 512 pixels. Exact colocated blocks can skip
-  at zero motion. Changed blocks use the existing
-  residual or intra coding path. The guarded layouts fall back to closed-loop
-  keys when the profile is ineligible or colocated prediction finds no usable
-  inter tile. Wider four-column layouts outside the supported range and
-  padded guarded layouts outside the planar profile use that fallback. The colocated profile does not use NEWMV. The existing motion
-  path for narrow tiles in two-column layouts, repeat handling, and GOP
-  resets retain their behavior.
+- AV2 lossless regular inter supports colocated prediction for planar YUV420,
+  YUV422 and YUV444 at 8 and 10 bits with one or two tile rows. Four-column
+  layouts with tiles at most 512 pixels wide support right and bottom padding
+  to the coded canvas. Coded-aligned input can also use exact nonzero motion
+  for YUV420 with four narrow columns or two columns with a wide tile, and for
+  native 8-bit YUV422 with four narrow columns. Padded and 10-bit YUV422
+  keep colocated prediction. Exact colocated blocks can skip at zero motion,
+  and changed blocks use the existing residual or intra coding path. Guarded
+  layouts fall back to closed-loop keys when they lack usable inter prediction.
+  The existing narrow two-column motion path, repeat handling and GOP resets
+  retain their behavior.
 - Aligned planar YUV420, YUV422 and YUV444 at 8 and 10 bits can also use
   colocated inter on one or two tile rows with wider tiles. The widest tile
   may be up to 960 pixels in a two-column layout or 640 pixels in a
