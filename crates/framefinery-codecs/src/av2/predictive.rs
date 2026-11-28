@@ -264,8 +264,9 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         }
         _ => false,
     };
+    let padded_planar_layout = !input_format.is_rgb() && tile_layout.cols == 4 && !wide_tile;
     let colocated_only = colocated_layout
-        && visible_geometry.is_coded()
+        && (visible_geometry.is_coded() || padded_planar_layout)
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
     if (tile_layout.has_four_or_more_tile_columns() || wide_tile) && !colocated_only {

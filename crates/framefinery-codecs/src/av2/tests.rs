@@ -978,6 +978,44 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
 }
 
 #[test]
+fn av2_padded_lossless_inter_is_limited_to_narrow_four_column_planar() {
+    for (width, pixel_format, expected_tiles, expect_inter) in [
+        (1918, PixelFormat::Yuv422p8, (4, false), true),
+        (1086, PixelFormat::Yuv420p8, (2, true), false),
+        (2054, PixelFormat::Yuv422p8, (4, true), false),
+        (1918, PixelFormat::Gbrp8, (4, false), false),
+        (1918, PixelFormat::Rgb24, (4, false), false),
+    ] {
+        let visible = Av2VideoGeometry { width, height: 62 };
+        let coded = visible.coded();
+        let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(coded);
+        assert_eq!(
+            (layout.cols, layout.has_lossless_regular_inter_wide_tile()),
+            expected_tiles
+        );
+        assert_eq!(layout.rows, 1);
+        assert_eq!((visible.crop_right(), visible.crop_bottom()), (2, 2));
+        let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");
+        let pixel_count = Picture::expected_len(coded.width, coded.height, format.pixel_format());
+        let reference = vec![88; pixel_count];
+        let mut current = reference.clone();
+        current[(visible.height - 1) * coded.width + visible.width - 1] = 112;
+        let result =
+            av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+                visible, format, pixel_format, &current, &reference, 1,
+            );
+        assert_eq!(
+            result.is_some(),
+            expect_inter,
+            "padded inter decision for {pixel_format:?} at {width}px"
+        );
+        if let Some((_, reconstructed)) = result {
+            assert_eq!(reconstructed, current);
+        }
+    }
+}
+
+#[test]
 fn av2_four_column_yuv444_colocated_inter_keeps_rgb_guard() {
     let pixel_format: PixelFormat = "yuv444p8".parse().expect("valid YUV444 8-bit format");
     let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");
