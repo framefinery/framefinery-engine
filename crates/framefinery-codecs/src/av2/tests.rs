@@ -933,7 +933,7 @@ fn av2_wide_lossless_colocated_modes_exclude_shifted_matches() {
 }
 
 #[test]
-fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
+fn av2_two_column_wide_tiles_admit_only_coded_yuv420_inter() {
     for pixel_format in [
         PixelFormat::Yuv420p8,
         "yuv420p10le".parse().expect("valid YUV420 10-bit format"),
@@ -963,7 +963,7 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
                 &reference,
                 1,
             )
-            .expect("changed coded two-column YUV420 frame should use colocated inter");
+            .expect("changed coded two-column YUV420 frame should use inter");
         assert_eq!(reconstructed, current);
 
         let cropped = Av2VideoGeometry {
