@@ -182,10 +182,11 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
   and two unequal-width columns when the widest tile is greater than 512
   and at most 576 pixels. Other padded wide two-column input retains its
   existing fallback. Aligned YUV420 keeps its existing motion search.
-- Planar GBR8 and packed RGB24 use the colocated profile on uncropped
-  four-column layouts with one or two tile rows, including layouts with
-  tiles wider than 512 pixels. Packed RGB24 keeps its public R,G,B byte
-  order and uses the same identity-coded G,B,R planes as planar GBR8.
+- Planar GBR8 and packed RGB24 support lossless regular inter on uncropped
+  four-column layouts with one or two tile rows. The aligned RGB layouts use
+  full motion search when every tile is at most 640 pixels wide. Wider
+  eligible tiles retain colocated prediction. Packed RGB24 keeps its public
+  R,G,B byte order and uses the same identity-coded G,B,R planes as planar GBR8.
 - VVC predictive partition/slice classification and edge geometry remain
   reference-clean for the previously covered mixed multi-CTU and 270x480
   smoke cases, with exact reconstruction. The multi-frame GOP-30 P-slice

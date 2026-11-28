@@ -284,7 +284,11 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && visible_geometry.is_coded()
         && narrow_four_columns;
-    let full_motion = full_motion_420 || full_motion_422;
+    let full_motion_rgb = visible_geometry.is_coded()
+        && matches!(input_format, PixelFormat::Gbrp8 | PixelFormat::Rgb24)
+        && tile_layout.cols == 4
+        && tile_layout.regions.iter().all(|tile| tile.width <= 640);
+    let full_motion = full_motion_420 || full_motion_422 || full_motion_rgb;
     let colocated_only = eligible && !full_motion;
 
     let mut zero_mv_tiles = Vec::with_capacity(tile_layout.tile_count());

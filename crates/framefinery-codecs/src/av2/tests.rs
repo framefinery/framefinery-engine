@@ -2477,3 +2477,65 @@ fn av2_bounded_planar_width_uses_realized_tile_widths_and_keeps_other_guards() {
     assert!(layout.has_lossless_regular_inter_wide_tile());
     assert!(layout.has_bounded_planar_wide_tile());
 }
+
+#[test]
+fn av2_aligned_rgb_identity_reuses_displaced_exact_blocks() {
+    let geometry = Av2VideoGeometry {
+        width: 1920,
+        height: 64,
+    };
+    let frame_len = 3 * geometry.width * geometry.height;
+    let mut planar = Vec::with_capacity(2 * frame_len);
+    for frame in 0..2 {
+        for plane in 0..3 {
+            let level = 64 + 20 * plane;
+            let mut samples = vec![level as u8; geometry.width * geometry.height];
+            for y in 16..48 {
+                for x in 0..32 {
+                    let mut sample = level + 22 + (33 * x + 29 * (y - 16) + 11 * plane) % 47;
+                    if frame == 1 && x < 8 {
+                        sample += 3;
+                    }
+                    samples[y * geometry.width + 24 + 8 * frame + x] = sample as u8;
+                }
+            }
+            planar.extend(samples);
+        }
+    }
+    let packed: Vec<_> = planar
+        .chunks_exact(frame_len)
+        .flat_map(|frame| planar_gbr_to_rgb24(frame, geometry))
+        .collect();
+    let mut previous = None;
+    for (format, source) in [(PixelFormat::Gbrp8, planar), (PixelFormat::Rgb24, packed)] {
+        let mut output = Vec::new();
+        let mut reconstruction = Vec::new();
+        av2_encode_fixed_black_444_with_options_and_frame_metrics(
+            &mut source.as_slice(),
+            &mut output,
+            Some(&mut reconstruction),
+            Av2EncodeRequest {
+                params: Av2EncodeParams { frames: 2 },
+                geometry,
+                format,
+            },
+            Av2EncodeOptions {
+                lossless: true,
+                qp: None,
+                gop: crate::settings::GopMode::Infinite,
+            },
+            None,
+        )
+        .expect("valid planar GBR or packed RGB input");
+        assert_eq!(reconstruction, source);
+        assert!(
+            output.len() < 4700,
+            "translated RGB marker should reuse displaced blocks, got {} encoded bytes",
+            output.len(),
+        );
+        if let Some(previous) = previous.as_ref() {
+            assert_eq!(previous, &output);
+        }
+        previous = Some(output);
+    }
+}
