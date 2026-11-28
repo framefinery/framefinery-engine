@@ -56,8 +56,8 @@ fn map_with_budget<T: Send>(
 mod tests {
     use super::*;
     use std::sync::{
-        Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
+        Condvar, Mutex,
     };
     use std::time::Duration;
 

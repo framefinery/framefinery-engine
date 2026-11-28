@@ -882,12 +882,10 @@ fn av2_lossless_zero_mv_regular_inter_payload_emits_inter_symbols() {
     assert!(names.contains(&"tile.inter.single_mode"));
 
     let payload = av2_lossless_zero_mv_regular_inter_payload(geometry, stream_format, 1);
-    assert!(
-        payload
-            .fields
-            .iter()
-            .any(|field| field.name == "tile_group.tile_entropy_payload")
-    );
+    assert!(payload
+        .fields
+        .iter()
+        .any(|field| field.name == "tile_group.tile_entropy_payload"));
 
     let mut obu = Vec::new();
     append_obu(&mut obu, Av2ObuType::RegularTileGroup, &payload);
@@ -958,7 +956,12 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
         current[(8 * geometry.width + 8) * bytes_per_sample] = 112;
         let (_, reconstructed) =
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                geometry, format, pixel_format, &current, &reference, 1,
+                geometry,
+                format,
+                pixel_format,
+                &current,
+                &reference,
+                1,
             )
             .expect("changed coded two-column YUV420 frame should use colocated inter");
         assert_eq!(reconstructed, current);
@@ -970,7 +973,12 @@ fn av2_two_column_wide_tiles_admit_only_coded_yuv420_colocated_inter() {
         assert_eq!(cropped.coded(), geometry);
         assert!(
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                cropped, format, pixel_format, &current, &reference, 1,
+                cropped,
+                format,
+                pixel_format,
+                &current,
+                &reference,
+                1,
             )
             .is_none()
         );
@@ -1002,7 +1010,12 @@ fn av2_padded_lossless_inter_is_limited_to_narrow_four_column_planar() {
         current[(visible.height - 1) * coded.width + visible.width - 1] = 112;
         let result =
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                visible, format, pixel_format, &current, &reference, 1,
+                visible,
+                format,
+                pixel_format,
+                &current,
+                &reference,
+                1,
             );
         assert_eq!(
             result.is_some(),
@@ -1032,13 +1045,23 @@ fn av2_four_column_yuv444_colocated_inter_keeps_rgb_guard() {
     current[8 * geometry.width + 8] = 112;
     let (_, reconstructed) =
         av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-            geometry, format, pixel_format, &current, &reference, 1,
+            geometry,
+            format,
+            pixel_format,
+            &current,
+            &reference,
+            1,
         )
         .expect("coded four-column YUV444 frame should use colocated inter");
     assert_eq!(reconstructed, current);
     assert!(
         av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-            geometry, format, PixelFormat::Rgb24, &current, &reference, 1,
+            geometry,
+            format,
+            PixelFormat::Rgb24,
+            &current,
+            &reference,
+            1,
         )
         .is_none()
     );
@@ -1085,11 +1108,9 @@ fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
         .expect("non-skipped inter leaf must signal its 4x4 transform size");
     assert_eq!(fields[tx_size].symbol, Some(0));
     assert_eq!(fields[tx_size - 1].name, "tile.inter.single_mode");
-    assert!(
-        fields[tx_size + 1]
-            .name
-            .starts_with("tile.coeff.y.inter_txb_nonzero")
-    );
+    assert!(fields[tx_size + 1]
+        .name
+        .starts_with("tile.coeff.y.inter_txb_nonzero"));
     let tx_type = fields
         .iter()
         .position(|field| field.name == "tile.tx_type.lossless_inter_wht")
@@ -1097,11 +1118,9 @@ fn av2_lossless_mixed_inter_uses_lossless_transform_syntax() {
     assert!(tx_type > tx_size);
     assert_eq!(fields[tx_type].symbol, Some(0));
     assert_eq!(fields[tx_type].fh, Some(16384));
-    assert!(
-        fields
-            .iter()
-            .all(|field| field.name != "tile.tx_type.inter_reduced_dct_dct")
-    );
+    assert!(fields
+        .iter()
+        .all(|field| field.name != "tile.tx_type.inter_reduced_dct_dct"));
 }
 
 #[test]
@@ -1155,21 +1174,15 @@ fn av2_lossless_newmv_regular_inter_payload_emits_mv_symbols() {
         .map(|field| (field.name, field.symbol, field.literal_value))
         .collect();
 
-    assert!(
-        fields
-            .iter()
-            .any(|(name, symbol, _)| { *name == "tile.inter.single_mode" && *symbol == Some(2) })
-    );
-    assert!(
-        fields
-            .iter()
-            .any(|(name, _, _)| *name == "tile.inter.mv.shell_set")
-    );
-    assert!(
-        fields
-            .iter()
-            .any(|(name, _, literal)| { *name == "tile.inter.mv.sign" && *literal == Some(1) })
-    );
+    assert!(fields
+        .iter()
+        .any(|(name, symbol, _)| { *name == "tile.inter.single_mode" && *symbol == Some(2) }));
+    assert!(fields
+        .iter()
+        .any(|(name, _, _)| *name == "tile.inter.mv.shell_set"));
+    assert!(fields
+        .iter()
+        .any(|(name, _, literal)| { *name == "tile.inter.mv.sign" && *literal == Some(1) }));
 }
 
 fn shifted_tile_reference_frame(geometry: Av2VideoGeometry) -> Vec<u8> {
@@ -1823,9 +1836,7 @@ fn av2_fixed_black_444_sequence_header_has_labeled_fields() {
 
     assert_eq!(
         payload.bytes,
-        vec![
-            0x92, 0x06, 0x95, 0x7f, 0xfc, 0x00, 0x01, 0x12, 0x0d, 0xc0, 0x44,
-        ]
+        vec![0x92, 0x06, 0x95, 0x7f, 0xfc, 0x00, 0x01, 0x12, 0x0d, 0xc0, 0x44,]
     );
     assert_has_field(
         &payload,
@@ -2237,7 +2248,8 @@ fn supported_black_444_geometries() -> Vec<Av2VideoGeometry> {
 fn av2_rgb_identity_four_columns_admit_only_uncropped_lossless_inter() {
     for width in [1920, 2560, 2558] {
         let geometry = Av2VideoGeometry { width, height: 72 };
-        let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry.coded());
+        let layout =
+            Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry.coded());
         assert_eq!((layout.cols, layout.rows), (4, 1));
         assert_eq!(layout.has_lossless_regular_inter_wide_tile(), width != 1920);
 
@@ -2315,7 +2327,14 @@ fn av2_rgb_identity_four_columns_admit_only_uncropped_lossless_inter() {
 
 #[test]
 fn av2_bounded_planar_width_uses_realized_tile_widths_and_keeps_other_guards() {
-    for (chroma, depth) in [(420, 8), (420, 10), (422, 8), (422, 10), (444, 8), (444, 10)] {
+    for (chroma, depth) in [
+        (420, 8),
+        (420, 10),
+        (422, 8),
+        (422, 10),
+        (444, 8),
+        (444, 10),
+    ] {
         let suffix = if depth == 10 { "le" } else { "" };
         let pixel_format: PixelFormat = format!("yuv{chroma}p{depth}{suffix}")
             .parse()
@@ -2344,10 +2363,20 @@ fn av2_bounded_planar_width_uses_realized_tile_widths_and_keeps_other_guards() {
             }
             let mut current = prior.clone();
             current[(64 * coded.width + coded.width - 16) * word] = 112;
-            let output = av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
-                visible, format, pixel_format, &current, &prior, 1,
+            let output =
+                av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+                    visible,
+                    format,
+                    pixel_format,
+                    &current,
+                    &prior,
+                    1,
+                );
+            assert_eq!(
+                output.is_some(),
+                should_admit,
+                "{chroma}/{depth} {width}x72"
             );
-            assert_eq!(output.is_some(), should_admit, "{chroma}/{depth} {width}x72");
             if let Some((_, reconstruction)) = output {
                 assert_eq!(reconstruction, current);
             }
