@@ -1029,6 +1029,58 @@ fn av2_padded_lossless_inter_is_limited_to_narrow_four_column_planar() {
 }
 
 #[test]
+fn av2_aligned_narrow_yuv422_10bit_reuses_translated_blocks() {
+    let pixel_format: PixelFormat = "yuv422p10le".parse().expect("valid 10-bit YUV422 format");
+    let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");
+    let geometry = Av2VideoGeometry {
+        width: 1920,
+        height: 64,
+    };
+    let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry);
+    assert_eq!((layout.cols, layout.rows), (4, 1));
+    assert!(!layout.has_lossless_regular_inter_wide_tile());
+
+    let picture = |shift: usize| {
+        let mut raw = Vec::with_capacity(Picture::expected_len(1920, 64, pixel_format));
+        for (plane, divisor) in [1, 2, 2].into_iter().enumerate() {
+            let marker_x = (24 + shift) / divisor;
+            for y in 0..geometry.height {
+                for x in 0..geometry.width / divisor {
+                    let mut level = 64 + 20 * plane;
+                    if (marker_x..marker_x + 32 / divisor).contains(&x) && (16..48).contains(&y) {
+                        let offset = x - marker_x;
+                        level += 22 + (33 * offset + 29 * (y - 16) + 11 * plane) % 47;
+                        if shift != 0 && offset < 8 / divisor {
+                            level += 3;
+                        }
+                    }
+                    raw.extend_from_slice(&((level as u16) << 2).to_le_bytes());
+                }
+            }
+        }
+        raw
+    };
+    let reference = picture(0);
+    let current = picture(8);
+    let (encoded, reconstructed) =
+        av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+            geometry,
+            format,
+            pixel_format,
+            &current,
+            &reference,
+            1,
+        )
+        .expect("translated 10-bit YUV422 should use lossless regular inter");
+    assert_eq!(reconstructed, current);
+    assert!(
+        encoded.len() < 1024,
+        "translated marker should use displaced block matches, got {} encoded bytes",
+        encoded.len()
+    );
+}
+
+#[test]
 fn av2_four_column_yuv444_colocated_inter_reconstructs_exactly() {
     let pixel_format: PixelFormat = "yuv444p8".parse().expect("valid YUV444 8-bit format");
     let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");

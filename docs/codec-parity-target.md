@@ -167,9 +167,10 @@ prediction-unit syntax and decoder-side block-vector reconstruction.
   layouts with tiles at most 512 pixels wide support right and bottom padding
   to the coded canvas. Coded-aligned input can also use exact nonzero motion
   for YUV420 with four narrow columns or two columns with a wide tile, and for
-  native 8-bit YUV422 with four narrow columns. Padded and 10-bit YUV422
-  keep colocated prediction. Exact colocated blocks can skip at zero motion,
-  and changed blocks use the existing residual or intra coding path. Guarded
+  native 8- and 10-bit YUV422 with four narrow columns. Padded or wider
+  YUV422 keeps colocated prediction where eligible. Exact colocated blocks
+  can skip at zero motion, and changed blocks use the existing residual or
+  intra coding path. Guarded
   layouts fall back to closed-loop keys when they lack usable inter prediction.
   The existing narrow two-column motion path, repeat handling and GOP resets
   retain their behavior.

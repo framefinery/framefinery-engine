@@ -276,9 +276,10 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     let full_motion_420 = stream_format.chroma_format == Av2ChromaFormat::Yuv420
         && visible_geometry.is_coded()
         && ((tile_layout.cols == 4 && !wide_tile) || (tile_layout.cols == 2 && wide_tile));
-    let full_motion_422 = input_format == PixelFormat::Yuv422p8
+    let full_motion_422 = input_format
+        == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth)
         && stream_format.chroma_format == Av2ChromaFormat::Yuv422
-        && stream_format.bit_depth.bits() == 8
+        && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && visible_geometry.is_coded()
         && tile_layout.cols == 4
         && !wide_tile;
