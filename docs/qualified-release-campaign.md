@@ -106,3 +106,26 @@ and records a `transition` containing `reason`, `approved_at`, and pinned
 `previous`, `diff`, and `independent_approval` documents. Activate changes
 prospectively and archive earlier policies and verdicts. Acquisition that
 started before a policy became effective cannot qualify under that policy.
+
+
+## Full AOM evidence
+
+A protected policy includes a pinned `aom_roster` object with `path` and
+`sha256`. Store the independently prepared full roster as separate protected
+JSON. For production inputs, export the `required_default_aom` object. It
+contains the canonical manifest digest in `pins["ORIGINAL.csv"]`, effective
+`settings`, and the fifteen ordered `cases`, with each asset's original
+manifest path, dimensions, format, FPS, frame count, source byte count and
+source SHA-256. Any unavailable asset leaves qualification held. The trusted
+verifier manifest also includes the canonical `release-aomctc.csv`.
+
+A normal live prerelease run in required-reference mode asks the existing
+AOM child runner for four structured JSON receipts in the run's `logs`
+directory, one per codec and mode. The outer live receipt pins all four.
+Each records the actual encoder and decoder identities, original source
+digest and size, effective settings, encoded digest and size, full internal
+and stock reconstruction digests and byte counts, and source exactness
+for lossless. The trusted issue and consume paths verify the canonical
+manifest, protected source roster, current original bytes and all 60 cases.
+Older reports remain available for provisional review. Their missing
+structured receipts cannot qualify a protected promotion.

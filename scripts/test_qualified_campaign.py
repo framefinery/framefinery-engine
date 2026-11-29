@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import aom_release_evidence as aom
 import prerelease_validation as pre
 import qualified_campaign as campaign
 import release_score as score
@@ -55,6 +56,18 @@ class QualifiedCampaignTest(unittest.TestCase):
         lines = [f"{name},{w},{h},{n},{fmt},black,{fps},true,av2|vvc\n"
                  for name, (w, h, n, fmt, fps) in campaign.SCREEN.items()]
         (self.sets / f"{key}.csv").write_text(columns + "".join(lines))
+        self.aom_manifest = self.sets / "release-aomctc.csv"
+        shutil.copyfile(Path(pre.__file__).resolve().parents[1] / aom.MANIFEST, self.aom_manifest)
+        self.aom_cases = []
+        for row in aom.canonical_rows(self.aom_manifest):
+            media = self.root / row["path"].removeprefix("${AOMCTC_ROOT}/")
+            media.parent.mkdir(parents=True, exist_ok=True)
+            media.write_text("isolated test source " + row["name"])
+            self.aom_cases.append(dict(name=row["name"], width=int(row["width"]), height=int(row["height"]),
+                frames=int(row["frames"]), format=row["format"], fps=row["fps"], path=row["path"],
+                source_bytes=media.stat().st_size, source_sha256=sha(media)))
+        self.aom_settings = dict(av2_gop=-1, av2_qp=24, codecs=list(aom.CODECS), mode=list(aom.MODES),
+                                 reference_mode="required", vvc_fast_search="lossless-speed", vvc_gop=-1, vvc_qp=19)
         self.ff = self.root / "ff"
         self.ff.write_text("candidate staged artifact")
         self.decoder = self.root / "required-decoder"
@@ -172,8 +185,27 @@ class QualifiedCampaignTest(unittest.TestCase):
                     comparison_sha256=key, review_receipt_sha256=record["receipt_sha256"], outcome=status,
                     decision="exact-exception" if exact else "within-tolerances",
                     max_bits_increase_pct=0, max_user_cpu_increase_pct=0)
+        aom_receipts = {}
+        for codec in aom.CODECS:
+            for mode in aom.MODES:
+                cases = []
+                for case in self.aom_cases:
+                    settings = dict(gop="-1", lossless=str(mode == "lossless").lower(),
+                                    qp="default" if mode == "lossless" else str(self.aom_settings[f"{codec}_qp"]))
+                    if codec == "vvc":
+                        settings.update({"fast-search": "lossless-speed", "profile": "auto"})
+                    raw = case["frames"] * aom.vectors.raw_frame_len_for_format(case["width"], case["height"], case["format"])
+                    cases.append(case | dict(effective_settings=settings, reference_status="PASS",
+                        encoded_bytes=12, encoded_sha256="b"*64, recon_sha256="b"*64, reference_sha256="b"*64,
+                        recon_bytes=raw, reference_bytes=raw, lossless_source_exact=mode == "lossless"))
+                label = f"release-aomctc-{codec}-{mode}"
+                child = dict(version=aom.VERSION, codec=codec, mode=mode, ff_sha256=sha(self.ff),
+                             decoder=dict(self.dec[codec]), cases=cases)
+                if getattr(self, "alter_aom_child", None):
+                    self.alter_aom_child(label, child)
+                aom_receipts[label] = write(self.logs / f"{label}.json", child)
         receipt_sha = write(self.receipt, dict(run_name=self.run_name, identity=self.identity, steps=self.steps,
-                                              matrix_sha256=write(self.matrix, self.matrix_data)))
+                                              matrix_sha256=write(self.matrix, self.matrix_data), aom_receipts=aom_receipts))
         pin = lambda path, data: dict(path=path.name, sha256=write(path,data))
         return write(self.contract, dict(version=campaign.VERSION, policy_sha256=policy, candidate=self.candidate,
             prerelease_receipt_sha256=receipt_sha, matrix_settings=self.header, metric_version=score.VERSION,
@@ -248,7 +280,10 @@ class QualifiedCampaignTest(unittest.TestCase):
         result = campaign.evaluate(self.contract, digest, json.loads(self.contract.read_bytes()), self.candidate,
                                    sha(self.receipt), self.matrix_data, self.dec)
         policy = installation / "policy.json"
-        definition = dict(version=1, active_from="2020-01-01T00:00:00Z",
+        roster = installation / "aom-roster.json"
+        roster_sha = write(roster, dict(pins={"ORIGINAL.csv": sha(self.aom_manifest)},
+                                      settings=self.aom_settings, cases=self.aom_cases))
+        definition = dict(aom_roster=dict(path=roster.name, sha256=roster_sha), version=1, active_from="2020-01-01T00:00:00Z",
                           policy_conditions_sha256=result["policy_conditions_sha256"])
         policy_sha = write(policy, definition)
         if future_policy:
@@ -294,6 +329,7 @@ class QualifiedCampaignTest(unittest.TestCase):
         self.assertEqual(result["verdict"], "qualified-for-promotion")
         self.assertEqual(result["candidate"], self.candidate)
         self.assertEqual(result["conditions"], 29)
+        self.assertEqual(result["aom_cases"], 60)
         self.assertEqual(self.official().returncode, 1)
         self.assertEqual(self.promotion.read_bytes(), initial)
 
@@ -454,3 +490,56 @@ class QualifiedCampaignTest(unittest.TestCase):
         self.assertEqual(status.returncode, 1)
         self.assertIn("live run name differs", status.stderr)
         self.assertFalse(self.promotion.exists())
+
+    def reseal_aom_candidate(self):
+        """Re-pin worker evidence and measured campaign while preserving protected policy."""
+        authority = json.loads(self.authority.read_bytes())
+        self.seal(policy=authority["policy"]["sha256"])
+        for file in (self.contract, self.score_file, self.trust_file, self.dashcam):
+            shutil.copyfile(file, self.authority.parent / file.name)
+        authority["campaign"]["sha256"] = sha(self.contract)
+        self.reviewer_command[-1] = write(self.authority, authority)
+
+    def test_protected_aom_rejects_missing_narrowed_and_swapped_manifests(self):
+        self.install_reviewer()
+        original = self.aom_manifest.read_text()
+        for change in ("missing", "narrowed", "swapped"):
+            with self.subTest(change=change):
+                if change == "missing":
+                    self.aom_manifest.unlink()
+                elif change == "narrowed":
+                    self.aom_manifest.write_text("\n".join(original.splitlines()[:-1]) + "\n")
+                else:
+                    self.aom_manifest.write_text(original.replace("SceneComposition_1.y4m", "SceneComposition_2.y4m"))
+                with patch.dict(os.environ, self.env):
+                    self.identity = pre.evidence_identity(self.evidence_args)
+                self.reseal_aom_candidate()
+                result = self.official()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("AOM manifest", result.stderr)
+                self.assertFalse(self.promotion.exists())
+                self.aom_manifest.write_text(original)
+
+    def test_protected_aom_rejects_changed_source_after_issue(self):
+        self.install_reviewer()
+        self.assertEqual(self.official().returncode, 0)
+        source = self.root / self.aom_cases[0]["path"].removeprefix("${AOMCTC_ROOT}/")
+        source.write_bytes(b"changed")
+        result = self.official("--consume")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("source missing or changed", result.stderr)
+
+    def test_protected_aom_rejects_resealed_missing_case_and_decoder_change(self):
+        self.install_reviewer()
+        for edit, reason in (
+            (lambda child: child["cases"].pop(), "missing, duplicate or reordered assets"),
+            (lambda child: child["decoder"].update(sha256="0"*64), "required decoder differs"),
+            (lambda child: child["cases"][0].update(reference_sha256="0"*64), "full required reference"),
+        ):
+            with self.subTest(reason=reason):
+                self.alter_aom_child = lambda label, child: edit(child) if label=="release-aomctc-vvc-lossy" else None
+                self.reseal_aom_candidate()
+                result = self.official()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(reason, result.stderr)
+                self.assertFalse(self.promotion.exists())

@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import aom_release_evidence
 import benchmark_encode_matrix
 import qualified_campaign
 from benchmark_encode_matrix import sha256_file
@@ -125,6 +126,12 @@ def main(argv=None, *, reviewer=None) -> int:
                                                approved_receipt_sha=receipt_sha)
             result = qualified_campaign.evaluate(args.qualified_campaign, args.campaign_sha256, contract,
                 candidate, receipt_sha, matrix, evidence_identity(args)["decoders"])
+            if reviewer is not None:
+                live = qualified_campaign.pinned_json(receipt, receipt_sha)
+                result["aom_cases"] = aom_release_evidence.verify(
+                    args, live, reviewer["aom_roster"], reviewer["aom_manifest"], run_log_dir,
+                    live["identity"]["decoders"])
+                result["aom_roster_sha256"] = reviewer["aom_roster_sha256"]
             if receipt_sha != sha256_file(receipt) or candidate != (
                 qualified_campaign.source_identity(args.evidence_root) | {"binary_sha256": sha256_file(args.ff)}
             ):
@@ -159,6 +166,7 @@ def main(argv=None, *, reviewer=None) -> int:
         print(f"error: pre-release run directory already exists: {run_dir}", file=sys.stderr)
         return 1
     env = os.environ.copy()
+    env.pop("FRAMEFINERY_AOM_RECEIPT", None)
 
     records: list[RunRecord] = []
     try:
@@ -166,8 +174,15 @@ def main(argv=None, *, reviewer=None) -> int:
         if identity["decoders"]:
             env.pop(benchmark_encode_matrix.reference_tools.GLOBAL_DECODER_ENV, None)
             env.update(benchmark_encode_matrix.reference_environment(identity["decoders"]))
+        aom_receipts = {}
         for command_name, command in expected_commands:
-            records.append(run_logged(command_name, command, run_log_dir, env))
+            child_env = env
+            if args.reference_mode == "required" and command_name.startswith("release-aomctc-"):
+                child = run_log_dir / f"{command_name}.json"
+                child_env = env | {"FRAMEFINERY_AOM_RECEIPT": str(child)}
+            records.append(run_logged(command_name, command, run_log_dir, child_env))
+            if child_env is not env and child.is_file():
+                aom_receipts[command_name] = sha256_file(child)
         matrix = load_matrix(args, matrix_path, identity["decoders"])
         if identity != evidence_identity(args):
             raise ValueError("run inputs changed during pre-release validation")
@@ -179,6 +194,7 @@ def main(argv=None, *, reviewer=None) -> int:
                            seconds=record.seconds, log_sha256=sha256_file(record.log))
                       for record in records],
             "matrix_sha256": sha256_file(matrix_path),
+            "aom_receipts": aom_receipts,
         }, allow_nan=False, indent=2) + "\n")
     except subprocess.CalledProcessError as err:
         records.append(

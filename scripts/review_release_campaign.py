@@ -11,7 +11,7 @@ import stat
 import sys
 
 MODULES = (
-    "review_release_campaign.py", "prerelease_validation.py", "qualified_campaign.py",
+    "review_release_campaign.py", "prerelease_validation.py", "qualified_campaign.py", "aom_release_evidence.py",
     "release_score.py", "benchmark_encode_matrix.py", "encode_tradeoff.py",
     "generate_test_vectors.py", "reference_tools.py", "run_validation_set.py",
     "validate_public_dashcam.py", "ci_validation.py",
@@ -20,7 +20,9 @@ MODULES = (
 
 REFERENCE_MANIFESTS = tuple(f"verification/reference_codecs/{name}.json"
                             for name in ("av2", "libaom", "rav1e", "vvc"))
-VERIFIER_FILES = tuple("scripts/" + name for name in MODULES) + REFERENCE_MANIFESTS
+VERIFIER_FILES = tuple("scripts/" + name for name in MODULES) + REFERENCE_MANIFESTS + (
+    "verification/test_vector_sets/release-aomctc.csv",
+)
 
 
 def require(condition, message):
@@ -49,7 +51,7 @@ def moment(value):
 
 
 def verify_policy(policy, base, score):
-    score.object_fields(policy, "policy", ("version", "active_from", "policy_conditions_sha256"),
+    score.object_fields(policy, "policy", ("version", "active_from", "policy_conditions_sha256", "aom_roster"),
                         ("transition",))
     score.number(policy["version"], "policy.version", integer=True)
     score.digest_field(policy["policy_conditions_sha256"], "policy.policy_conditions_sha256")
@@ -116,6 +118,9 @@ def main():
             score.digest_field(pin["sha256"], f"authority.{name}.sha256")
         policy_path = protected(base / policy_pin["path"])
         policy = qualified_campaign.pinned_json(policy_path, policy_pin["sha256"])
+        roster_pin = policy["aom_roster"]
+        score.object_fields(roster_pin, "policy.aom_roster", ("path", "sha256"))
+        roster = qualified_campaign.pinned_json(protected(policy_path.parent / roster_pin["path"]), roster_pin["sha256"])
         seal = authority["preapproval"]
         score.object_fields(seal, "authority.preapproval", ("path", "sha256"))
         preapproval = qualified_campaign.pinned_json(protected(base / seal["path"]), seal["sha256"])
@@ -162,7 +167,9 @@ def main():
         status = prerelease_validation.main(
             [*authority["prerelease_args"], "--qualified-campaign", str(campaign_path),
              "--campaign-sha256", campaign["sha256"]],
-            reviewer={"candidate_repo": candidate, "publish": verify_result},
+            reviewer={"candidate_repo": candidate, "publish": verify_result, "aom_roster": roster,
+                      "aom_roster_sha256": roster_pin["sha256"],
+                      "aom_manifest": installation / "verification/test_vector_sets/release-aomctc.csv"},
         )
         if status:
             return status

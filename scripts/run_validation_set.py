@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import os
 import shlex
 import subprocess
 import sys
@@ -35,6 +37,7 @@ class ValidationResult:
     sha256: str
     recon_sha256: str
     reference_sha256: str
+    aom_case: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,15 @@ def main() -> int:
             flush=True,
         )
 
+    args.aom_receipt = os.environ.get("FRAMEFINERY_AOM_RECEIPT") if args.set == "release-aomctc" else None
+    if args.aom_receipt:
+        from benchmark_encode_matrix import required_decoder_pins
+
+        if args.reference_mode != "required" or not args.direct_source_files or args.source_filters:
+            parser.error("structured AOM evidence requires direct source files and required decoding")
+        decoder = required_decoder_pins((args.codec,))[args.codec]
+        binary_sha = sha256_file(args.ff)
+
     results: list[ValidationResult] = []
     for index, case in enumerate(cases, start=1):
         vector = case.vector
@@ -195,6 +207,16 @@ def main() -> int:
     if failed:
         print(f"\nFAIL: {len(failed)} of {len(results)} validation case(s) failed", file=sys.stderr)
         return 1
+    if args.aom_receipt:
+        if decoder != required_decoder_pins((args.codec,))[args.codec] or sha256_file(args.ff) != binary_sha:
+            raise ValueError("AOM executable or decoder changed during validation")
+        if any(result.aom_case is None for result in results):
+            raise ValueError("missing structured AOM evidence")
+        with Path(args.aom_receipt).open("x") as handle:
+            json.dump(dict(version="framefinery-aom-evidence/v1", codec=args.codec,
+                           mode="lossy" if args.force_lossy else "lossless", ff_sha256=binary_sha,
+                           decoder=decoder, cases=[result.aom_case for result in results]), handle, indent=2)
+            handle.write("\n")
     print(f"\nOK: {len(results)} validation case(s) passed")
     return 0
 
@@ -440,6 +462,11 @@ def run_command(
     for setting in args.setting:
         command.extend(["--set", setting])
 
+    aom_source = Path(command[2]) if getattr(args, "aom_receipt", None) else None
+    if aom_source is not None:
+        before = aom_source.stat()
+        source_sha = sha256_file(aom_source)
+
     process = subprocess.run(
         command,
         cwd=REPO_ROOT,
@@ -551,6 +578,30 @@ def run_command(
             else reference_status[1]
         )
     reference_recon_result = reference_recon if reference_recon.exists() else None
+    aom_case = None
+    if aom_source is not None:
+        after = aom_source.stat()
+        def identity(info):
+            return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+        if identity(before) != identity(after):
+            raise ValueError(f"AOM source changed: {vector.name}")
+        settings_lines = [line.split(" settings=", 1)[1].split(" preset=", 1)[0]
+                          for line in process.stdout.splitlines()
+                          if line.startswith("encoder: ") and " settings=" in line]
+        if len(settings_lines) != 1:
+            raise ValueError(f"missing exact AOM encoder settings: {vector.name}")
+        if reference_status is None or reference_status[0] != "PASS" or reference_recon_result is None:
+            raise ValueError(f"missing full AOM stock decode: {vector.name}")
+        aom_case = dict(name=vector.name, width=vector.width, height=vector.height,
+                        format=vector.fmt, fps=vector.fps, frames=vector.frames,
+                        source_sha256=source_sha, source_bytes=before.st_size,
+                        effective_settings=dict(item.split("=", 1) for item in settings_lines[0].split(",")),
+                        encoded_bytes=size, encoded_sha256=sha256_file(output),
+                        recon_sha256=recon_sha, recon_bytes=recon.stat().st_size,
+                        reference_status=reference_status[0], reference_sha256=reference_sha,
+                        reference_bytes=reference_recon_result.stat().st_size,
+                        lossless_source_exact=lossless_status is not None and lossless_status[0] == "PASS")
     result = ValidationResult(
         vector_name=vector_name,
         output=output,
@@ -563,6 +614,7 @@ def run_command(
         sha256=sha256_file(output),
         recon_sha256=recon_sha,
         reference_sha256=reference_sha,
+        aom_case=aom_case,
     )
     cleanup_success_artifacts(args, output, recon, reference_recon_result)
     return result
