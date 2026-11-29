@@ -221,6 +221,7 @@ def main() -> int:
     report = {
         "set": args.set,
         "run_name": run_name,
+        "timing_scope": "framefinery.matrix.cli-wall/v1",
         "ff": str(args.ff),
         "av2_gop": args.av2_gop,
         "vvc_gop": args.vvc_gop,
@@ -811,6 +812,12 @@ def markdown_report(report: dict[str, Any], skipped: int) -> str:
         f"- Skipped combinations: `{skipped}`",
         "",
     ]
+    if report.get("timing_scope") == "framefinery.matrix.cli-wall/v1":
+        lines.extend([
+            "- Timing: CLI wall seconds and derived FPS, including process setup, CLI I/O and CLI PSNR.",
+            "  Vector preparation and post-run reference decode, pooled PSNR and reporting occur outside this interval.",
+            "",
+        ])
     lines.extend(tradeoff_scale_rows(report["results"]))
     lines.extend(av2_vvc_aggregate_rows(report["results"]))
     lines.extend(

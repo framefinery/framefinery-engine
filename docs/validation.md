@@ -542,6 +542,15 @@ successful encoded bitstreams and generated raw source vectors by default. It
 defaults to 50 frames per stream to exercise inter prediction without
 materializing raw reconstructions.
 
+Fresh matrix reports identify the measured wall-clock scope as
+`framefinery.matrix.cli-wall/v1`. The timer brackets the complete encode CLI
+subprocess, including process setup, its input/output and its requested PSNR.
+The reported FPS divides source frames by these wall seconds. Vector
+preparation, the stock decode, pooled PSNR and report generation run outside
+that interval. Core timing and frame-delivery latency need separate clocks.
+Rerendering an older report preserves its recorded metrics and does not assign
+the scope to historical data without a scope field.
+
 Encode-matrix baseline comparisons project each row's byte, PSNR, and FPS
 deltas into a single tradeoff score:
 

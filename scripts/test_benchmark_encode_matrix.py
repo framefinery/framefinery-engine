@@ -35,22 +35,25 @@ class BenchmarkEncodeMatrixTests(unittest.TestCase):
         self.assertIn("tradeoff gate failed", stderr.getvalue())
 
     def test_markdown_report_includes_vvc_lossy_qp(self) -> None:
-        markdown = benchmark_encode_matrix.markdown_report(
-            {
-                "run_name": "probe",
-                "set": "smoke",
-                "av2_gop": -1,
-                "vvc_gop": -1,
-                "av2_lossy_qp": 24,
-                "vvc_lossy_qp": 19,
-                "vvc_fast_search": "lossless-speed",
-                "results": [],
-            },
-            skipped=0,
-        )
-
+        report = {
+            "run_name": "probe",
+            "set": "smoke",
+            "av2_gop": -1,
+            "vvc_gop": -1,
+            "av2_lossy_qp": 24,
+            "vvc_lossy_qp": 19,
+            "vvc_fast_search": "lossless-speed",
+            "results": [],
+        }
+        markdown = benchmark_encode_matrix.markdown_report(report, skipped=0)
         self.assertIn("- AV2 lossy QP: `24`", markdown)
         self.assertIn("- VVC lossy QP: `19`", markdown)
+        self.assertNotIn("- Timing:", markdown)
+
+        report["timing_scope"] = "framefinery.matrix.cli-wall/v1"
+        markdown = benchmark_encode_matrix.markdown_report(report, skipped=0)
+        self.assertIn("CLI wall seconds and derived FPS", markdown)
+        self.assertIn("outside this interval", markdown)
 
 
 class PooledPsnrTests(unittest.TestCase):
