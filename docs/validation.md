@@ -750,6 +750,27 @@ FRAMEFINERY_VVC_CTU_BITS=verification/generated/profiling/vvc_ctu_bits.jsonl \
   --encode vvc:verification/generated/profiling/framefinery_vvc.obu --set qp=24
 ```
 
+VVC frame stats retain their inclusive stages and counters. New frames also
+carry `framefinery.vvc.diagnostic_attribution.v1` for work introduced by the
+diagnostic build. Request this data independently of the legacy timing report.
+
+```sh
+scripts/summarize_encoder_instrumentation.py --vvc-diagnostics \
+  --vvc-stats verification/generated/profiling/vvc_stats.jsonl
+```
+
+Each diagnostic scope records its invocation count and observable accumulated
+nanoseconds. The previous-source sample is included here only when ordinary
+mixed-slice encoding would skip it. Predictive motion analysis, SCC analysis,
+and CTU trace preparation/write/flush run inside the inclusive `ctu_quantize`
+stage. The CTU scope records attempts while the CTU sink is enabled.
+Historical records without attribution, unobserved durations, and
+unavailable clock durations appear as JSON `null`. Compiling `vvc-stats`
+enables supplemental motion and SCC analysis even when its output sink is
+unset. The attribution covers the named scopes, while timing overhead,
+counter updates and frame JSONL writing have no dedicated interval.
+Ordinary encode time requires a separate ordinary-build measurement.
+
 For codec wall-time profiling, `make profile-hotspots` builds only the requested
 gated stats features, runs first-frame encodes over the selected vectors, writes
 one stats JSONL file per case, and emits an encode matrix plus hotspot summary.

@@ -17,6 +17,10 @@ impl VvcStatsSink {
         })
     }
 
+    fn is_enabled(&self) -> bool {
+        self.sink.is_some()
+    }
+
     fn write_frame(&mut self, frame: &VvcFrameStats) -> Result<(), String> {
         let Some(sink) = self.sink.as_mut() else {
             return Ok(());
@@ -41,6 +45,8 @@ struct VvcFrameStats {
     bitstream_bytes: usize,
     stages: Vec<VvcStageStats>,
     counters: Vec<VvcCounterStats>,
+    diagnostic_stages: Vec<VvcStageStats>,
+    ctu_bits_sink_enabled: bool,
 }
 
 #[cfg(feature = "vvc-stats")]
@@ -66,6 +72,8 @@ impl VvcFrameStats {
             bitstream_bytes: 0,
             stages: Vec::new(),
             counters: Vec::new(),
+            diagnostic_stages: Vec::new(),
+            ctu_bits_sink_enabled: false,
         }
     }
 
@@ -74,11 +82,19 @@ impl VvcFrameStats {
     }
 
     fn add_stage(&mut self, name: &'static str, nanos: u64, count: u64) {
-        if let Some(stage) = self.stages.iter_mut().find(|stage| stage.name == name) {
+        Self::record_stage(&mut self.stages, name, nanos, count);
+    }
+
+    fn add_diagnostic_elapsed(&mut self, name: &'static str, start: StageStart) {
+        Self::record_stage(&mut self.diagnostic_stages, name, start.elapsed_nanos(), 1);
+    }
+
+    fn record_stage(stages: &mut Vec<VvcStageStats>, name: &'static str, nanos: u64, count: u64) {
+        if let Some(stage) = stages.iter_mut().find(|stage| stage.name == name) {
             stage.nanos += nanos;
             stage.count += count;
         } else {
-            self.stages.push(VvcStageStats { name, nanos, count });
+            stages.push(VvcStageStats { name, nanos, count });
         }
     }
 
@@ -138,8 +154,60 @@ impl VvcFrameStats {
                 counter.name, counter.value
             ));
         }
-        json.push_str("]}");
+        json.push_str("],\"diagnostic_attribution\":");
+        self.write_diagnostic_attribution(&mut json);
+        json.push('}');
         json
+    }
+    fn write_diagnostic_attribution(&self, json: &mut String) {
+        use std::fmt::Write as _;
+
+        let clock_available = !cfg!(all(target_arch = "wasm32", target_os = "unknown"));
+        let _ = write!(
+            json,
+            "{{\"kind\":\"framefinery.vvc.diagnostic_attribution.v1\",\"clock_available\":{},\"ctu_bits_sink_enabled\":{},\"scopes\":[",
+            clock_available, self.ctu_bits_sink_enabled
+        );
+        let scopes = [
+            (
+                "diagnostic_previous_source_sample",
+                None,
+                &self.diagnostic_stages,
+            ),
+            (
+                "predictive_luma_motion_analyze",
+                Some("ctu_quantize"),
+                &self.stages,
+            ),
+            ("scc_analyze", Some("ctu_quantize"), &self.stages),
+            (
+                "ctu_bits_trace_write",
+                Some("ctu_quantize"),
+                &self.diagnostic_stages,
+            ),
+        ];
+        for (index, (name, parent, stages)) in scopes.into_iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            let stage = stages.iter().find(|stage| stage.name == name);
+            let count = stage.map_or(0, |stage| stage.count);
+            let _ = write!(json, "{{\"name\":\"{name}\",\"count\":{count},\"ns\":");
+            match stage {
+                Some(stage) if clock_available && stage.nanos > 0 => {
+                    let _ = write!(json, "{}", stage.nanos);
+                }
+                _ => json.push_str("null"),
+            }
+            json.push_str(",\"included_in\":");
+            if let Some(parent) = parent {
+                let _ = write!(json, "\"{parent}\"");
+            } else {
+                json.push_str("null");
+            }
+            json.push('}');
+        }
+        json.push_str("]}");
     }
 }
 

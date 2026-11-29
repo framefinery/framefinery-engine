@@ -106,6 +106,11 @@ def main() -> int:
         help="VVC stage timing JSONL from FRAMEFINERY_VVC_STATS",
     )
     parser.add_argument(
+        "--vvc-diagnostics",
+        action="store_true",
+        help="emit versioned diagnostic-only attribution JSON from VVC frame stats",
+    )
+    parser.add_argument(
         "--baseline-source",
         default="framefinery",
         help="source name used as the numerator for pairwise SB ratios",
@@ -117,6 +122,16 @@ def main() -> int:
     field_specs = [parse_spec(value) for value in args.field_trace]
     lossy_specs = [parse_spec(value) for value in args.lossy_stats_log]
     vvc_specs = [parse_spec(value) for value in args.vvc_stats]
+
+    if args.vvc_diagnostics:
+        if not vvc_specs or sb_specs or field_specs or lossy_specs:
+            parser.error("--vvc-diagnostics requires VVC frame stats inputs only")
+        try:
+            report = vvc_diagnostic_report(vvc_specs)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2))
+        return 0
 
     if not sb_specs and not field_specs and not lossy_specs and not vvc_specs:
         parser.error("at least one instrumentation input is required")
@@ -362,6 +377,68 @@ def print_lossy_stats_summary(rows: list[tuple[str, str, str, dict[str, int]]]) 
         summary = ", ".join(f"{key}={value}" for key, value in sorted(values.items()))
         print(f"| {case} | {source} | `{label}` | {summary} |")
     print()
+
+
+VVC_DIAGNOSTIC_SCOPES = {
+    "diagnostic_previous_source_sample": None,
+    "predictive_luma_motion_analyze": "ctu_quantize",
+    "scc_analyze": "ctu_quantize",
+    "ctu_bits_trace_write": "ctu_quantize",
+}
+
+
+def vvc_diagnostic_report(specs: list[TraceSpec]) -> dict:
+    frames = []
+    for spec in specs:
+        for record in read_jsonl(spec.path):
+            if record.get("kind") != "framefinery.vvc.stats.v1":
+                raise ValueError(f"{spec.path}: expected VVC frame stats")
+            frame = record.get("frame_index")
+            if type(frame) is not int or frame < 0:
+                raise ValueError(f"{spec.path}: invalid VVC frame index")
+            attribution = record.get("diagnostic_attribution")
+            if "diagnostic_attribution" in record and not valid_vvc_diagnostic_attribution(attribution):
+                raise ValueError(f"{spec.path}: frame {frame}: invalid VVC diagnostic attribution")
+            frames.append({
+                "case": spec.case,
+                "source": spec.source or spec.path.stem,
+                "frame_index": frame,
+                "diagnostic_attribution": attribution,
+            })
+    if not frames:
+        raise ValueError("no VVC frame stats records")
+    return {
+        "kind": "framefinery.vvc.diagnostic_report.v1",
+        "ordinary_encode_time_ns": None,
+        "frames": frames,
+    }
+
+
+def valid_vvc_diagnostic_attribution(value: object) -> bool:
+    if (not isinstance(value, dict)
+            or value.get("kind") != "framefinery.vvc.diagnostic_attribution.v1"
+            or type(value.get("clock_available")) is not bool
+            or type(value.get("ctu_bits_sink_enabled")) is not bool):
+        return False
+    scopes = value.get("scopes")
+    if not isinstance(scopes, list) or len(scopes) != len(VVC_DIAGNOSTIC_SCOPES):
+        return False
+    seen = set()
+    for scope in scopes:
+        if not isinstance(scope, dict) or set(scope) != {"name", "count", "ns", "included_in"}:
+            return False
+        name, count, nanos = scope["name"], scope["count"], scope["ns"]
+        if (not isinstance(name, str) or name not in VVC_DIAGNOSTIC_SCOPES or name in seen
+                or scope["included_in"] != VVC_DIAGNOSTIC_SCOPES[name]
+                or type(count) is not int or count < 0):
+            return False
+        if nanos is not None and (type(nanos) is not int or nanos <= 0
+                                  or count == 0 or not value["clock_available"]):
+            return False
+        if name == "ctu_bits_trace_write" and count and not value["ctu_bits_sink_enabled"]:
+            return False
+        seen.add(name)
+    return True
 
 
 def read_vvc_stage_rows(spec: TraceSpec) -> list[VvcStageRow]:

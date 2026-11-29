@@ -101,14 +101,16 @@ impl VvcStreamEncoder {
 
     #[cfg(feature = "vvc-stats")]
     fn frame_stats(&self) -> VvcFrameStats {
-        VvcFrameStats::new(
+        let mut stats = VvcFrameStats::new(
             self.frame_index,
             self.config.geometry,
             self.config.stream_format,
             self.config.options.lossless,
             self.config.slice_config.slice_qp,
             self.config.chroma_qp,
-        )
+        );
+        stats.ctu_bits_sink_enabled = self.vvc_ctu_bits.is_enabled();
+        stats
     }
 
     fn encode_frame(
@@ -258,8 +260,18 @@ impl VvcStreamEncoder {
                 predictive_frame,
                 lossy_mixed_single_p_slice_supported,
                 |previous| {
-                    sample_vvc_yuv_frame(previous, VvcEncodeParams { frames: 1 }, geometry, format)
-                        .ok()
+                    #[cfg(feature = "vvc-stats")]
+                    let start = (!lossy_mixed_single_p_slice_supported && self.vvc_stats.is_enabled())
+                        .then(StageStart::now);
+                    let sampled =
+                        sample_vvc_yuv_frame(previous, VvcEncodeParams { frames: 1 }, geometry, format)
+                            .ok();
+                    #[cfg(feature = "vvc-stats")]
+                    if let Some(start) = start {
+                        frame_stats
+                            .add_diagnostic_elapsed("diagnostic_previous_source_sample", start);
+                    }
+                    sampled
                 },
             );
             let explicit_luma_inter_decisions_by_ctu =
@@ -555,6 +567,7 @@ impl VvcStreamEncoder {
                             }
                             #[cfg(feature = "vvc-stats")]
                             if self.vvc_ctu_bits.is_enabled() && !inter_skip_ctu {
+                                let start = self.vvc_stats.is_enabled().then(StageStart::now);
                                 self.vvc_ctu_bits.write_ctu(
                                     frame_idx,
                                     geometry,
@@ -567,6 +580,10 @@ impl VvcStreamEncoder {
                                     decision.luma_max_leaf_size,
                                     slice_config,
                                 )?;
+                                if let Some(start) = start {
+                                    frame_stats
+                                        .add_diagnostic_elapsed("ctu_bits_trace_write", start);
+                                }
                             }
                             if inter_skip_ctu {
                                 VvcQuantizedCtuPayload::InterSkip
@@ -667,6 +684,7 @@ impl VvcStreamEncoder {
                             }
                             #[cfg(feature = "vvc-stats")]
                             if self.vvc_ctu_bits.is_enabled() {
+                                let start = self.vvc_stats.is_enabled().then(StageStart::now);
                                 self.vvc_ctu_bits.write_ctu(
                                     frame_idx,
                                     geometry,
@@ -679,6 +697,10 @@ impl VvcStreamEncoder {
                                     decision.luma_max_leaf_size,
                                     slice_config,
                                 )?;
+                                if let Some(start) = start {
+                                    frame_stats
+                                        .add_diagnostic_elapsed("ctu_bits_trace_write", start);
+                                }
                             }
                             if let Some(decisions) = frame_ctu_decisions.as_mut() {
                                 let mut payload = vvc_intra_ctu_payload_from_decision(
