@@ -177,6 +177,8 @@ def main() -> int:
     parser.add_argument("--profile-json", type=Path)
     parser.add_argument("--codec", action="append", choices=("av2", "vvc"), default=[])
     parser.add_argument("--top", type=int, default=18)
+    parser.add_argument("--report-version", choices=("1", "2"), default="1",
+                        help="v2 reports recorded durations without inferring elapsed-time shares")
     args = parser.parse_args()
 
     run_dir = args.run_dir.resolve()
@@ -197,20 +199,31 @@ def main() -> int:
         for path in stats_files
         for record in read_stats(path, codecs)
     ]
-    summary = build_summary(run_dir, matrix_path, rows, stats_files, records, args.top)
+    version_two = args.report_version == "2"
+    if version_two:
+        if args.top <= 0:
+            parser.error("v2 requires --top to be positive")
+        summary = build_bucket_summary(run_dir, matrix_path, stats_files, records, args.top)
+        markdown = bucket_markdown(summary)
+    else:
+        summary = build_summary(run_dir, matrix_path, rows, stats_files, records, args.top)
+        markdown = markdown_summary(summary)
 
-    out_json = (args.out_json or run_dir / "hotspots_summary.json").resolve()
-    out_md = (args.out_md or run_dir / "hotspots_summary.md").resolve()
-    profile_json = (args.profile_json or run_dir / "hotspots_profile.json").resolve()
-    out_json.parent.mkdir(parents=True, exist_ok=True)
-    out_md.parent.mkdir(parents=True, exist_ok=True)
-    profile_json.parent.mkdir(parents=True, exist_ok=True)
-    out_json.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    out_md.write_text(markdown_summary(summary) + "\n", encoding="utf-8")
-    profile_json.write_text(
-        json.dumps(summary["profile"], indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    suffix = "_v2" if version_two else ""
+    out_json = (args.out_json or run_dir / f"hotspots_summary{suffix}.json").resolve()
+    out_md = (args.out_md or run_dir / f"hotspots_summary{suffix}.md").resolve()
+    profile_json = (args.profile_json or run_dir / f"hotspots_profile{suffix}.json").resolve()
+    outputs = {
+        out_json: json.dumps(summary, indent=2, sort_keys=True) + "\n",
+        out_md: markdown + "\n",
+        profile_json: json.dumps(summary["profile"], indent=2, sort_keys=True) + "\n",
+    }
+    if version_two and (len(outputs) != 3 or any(path.exists() for path in outputs)):
+        parser.error("v2 requires three distinct, unused output paths")
+    for path, content in outputs.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x" if version_two else "w", encoding="utf-8") as handle:
+            handle.write(content)
 
     print(f"wrote {relpath(out_json)}")
     print(f"wrote {relpath(out_md)}")
@@ -292,6 +305,85 @@ def codec_for_record(record: dict[str, Any]) -> str:
     if kind == "framefinery.vvc.stats.v1":
         return "vvc"
     return ""
+
+
+def build_bucket_summary(run_dir, matrix_path, stats_files, records, top):
+    buckets = defaultdict(dict)
+    record_counts = defaultdict(lambda: {"records": 0, "without_positive_timing": 0})
+    for label, record in records:
+        codec = codec_for_record(record)
+        mode = label["mode"] or "unknown"
+        counts = record_counts[(codec, mode)]
+        counts["records"] += 1
+        has_positive = False
+        for field, source, duration_field in (("stages", "stage", "ns"), ("counters", "counter", "value")):
+            for entry in record.get(field, []):
+                name = entry.get("name")
+                if not isinstance(name, str) or not name or (source == "counter" and not name.endswith("_nanos")):
+                    continue
+                group = buckets[(codec, mode, source)]
+                row = group.setdefault(name, {"name": name, "recorded_ns": None,
+                                              "positive_observations": 0, "unknown_observations": 0})
+                duration = entry.get(duration_field)
+                if type(duration) is int and duration > 0:
+                    has_positive = True
+                    row["recorded_ns"] = (row["recorded_ns"] or 0) + duration
+                    row["positive_observations"] += 1
+                else:
+                    row["unknown_observations"] += 1
+        if not has_positive:
+            counts["without_positive_timing"] += 1
+
+    groups = []
+    for (codec, mode, source), group in sorted(buckets.items()):
+        ranked = sorted(group.values(), key=lambda row: (-(row["recorded_ns"] or 0), row["name"]))
+        groups.append({"codec": codec, "mode": mode, "source": source,
+                       "bucket_count": len(ranked), "buckets": ranked[:top]})
+    profile = {
+        "kind": "framefinery.hotspots.profile.v2",
+        "metric": "recorded_bucket_duration_ns",
+        "elapsed_ns": None,
+        "exclusive_ns": None,
+        "elapsed_share": None,
+        "disjoint_intervals_verified": False,
+        "groups": groups,
+        "record_counts": [dict(codec=codec, mode=mode, **counts)
+                          for (codec, mode), counts in sorted(record_counts.items())],
+    }
+    return {
+        "kind": "framefinery.hotspots.summary.v2",
+        "run_dir": str(relpath(run_dir)),
+        "encode_matrix_json": str(relpath(matrix_path)),
+        "stats_files": [str(relpath(path)) for path in stats_files],
+        "profile": profile,
+    }
+
+
+def bucket_markdown(summary):
+    profile = summary["profile"]
+    lines = [
+        "# Recorded hotspot durations",
+        "",
+        "Elapsed time, exclusive time, and elapsed-time shares are unavailable. "
+        "The diagnostic buckets may overlap. Rankings sum positive observations only within each bucket.",
+        "",
+        f"- Stats files: {len(summary['stats_files'])}",
+        f"- Records without positive timing: {sum(row['without_positive_timing'] for row in profile['record_counts'])}",
+    ]
+    for group in profile["groups"]:
+        lines.extend([
+            "",
+            f"## {group['codec']} {group['mode']} {group['source']} buckets",
+            "",
+            "| Bucket | Recorded ms | Positive observations | Unknown observations |",
+            "|---|---:|---:|---:|",
+        ])
+        for row in group["buckets"]:
+            duration = row["recorded_ns"]
+            rendered = f"{duration / 1_000_000:.3f}" if duration is not None else "unknown"
+            name = row["name"].replace("|", "&#124;").replace("\n", " ")
+            lines.append(f"| `{name}` | {rendered} | {row['positive_observations']} | {row['unknown_observations']} |")
+    return "\n".join(lines)
 
 
 def build_summary(

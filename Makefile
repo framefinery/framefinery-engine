@@ -565,7 +565,7 @@ profile-vvc-hotspots:
 	$(MAKE) profile-hotspots HOTSPOT_SET="$(VVC_HOTSPOT_SET)" HOTSPOT_RUN="$(VVC_HOTSPOT_RUN)" HOTSPOT_CODECS=vvc HOTSPOT_OUT_DIR="$(VVC_HOTSPOT_OUT_DIR)" HOTSPOT_BASELINE="$(VVC_HOTSPOT_BASELINE)" HOTSPOT_LIMIT="$(VVC_HOTSPOT_LIMIT)" HOTSPOT_VISUALIZE="$(HOTSPOT_VISUALIZE)"
 
 summarize-hotspots:
-	$(PYTHON) scripts/summarize_hotspots.py "$(HOTSPOT_RUN_DIR)" --encode-matrix-json "$(HOTSPOT_MATRIX_DIR)/$(HOTSPOT_RUN).json" $(HOTSPOT_CODECS_FLAG)
+	$(PYTHON) scripts/summarize_hotspots.py "$(HOTSPOT_RUN_DIR)" --encode-matrix-json "$(HOTSPOT_MATRIX_DIR)/$(HOTSPOT_RUN).json" $(HOTSPOT_CODECS_FLAG) $(if $(HOTSPOT_REPORT_VERSION),--report-version "$(HOTSPOT_REPORT_VERSION)")
 
 summarize-vvc-hotspots:
 	$(MAKE) summarize-hotspots HOTSPOT_RUN="$(VVC_HOTSPOT_RUN)" HOTSPOT_CODECS=vvc HOTSPOT_OUT_DIR="$(VVC_HOTSPOT_OUT_DIR)"

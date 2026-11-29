@@ -769,6 +769,17 @@ The default output root is:
 verification/generated/profiling/hotspots/latest/
 ```
 
+For read-only reporting of retained stats, use
+`make summarize-hotspots HOTSPOT_RUN=vvc-rd-audit HOTSPOT_REPORT_VERSION=2`.
+It writes separate `*_v2` files and refuses to overwrite existing output. The
+report ranks stage and timed-counter buckets separately per codec and mode,
+counting positive and unknown observations. Its grouped durations are
+diagnostic observations. Elapsed time, exclusive time, and elapsed-time shares
+stay unavailable because the input does not establish disjoint timing
+intervals. Zero or missing durations are unknown. V2 profiles are separate from
+the legacy code-browser format. Legacy v1 reports retain their historical
+bucket-share definition.
+
 The hotspot summary ranks frame stages and timed counters by accumulated wall
 time only. Candidate and mode-count counters may remain in the gated raw JSONL
 for targeted analysis, but they are not part of the primary wall-time hotspot
