@@ -1204,6 +1204,19 @@ fn encode_with_model(
 fn create_writer(path: &Path) -> Result<BufWriter<File>, String> {
     let file = File::create(path)
         .map_err(|err| format!("failed to create output '{}': {err}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+
+        let file_type = file
+            .metadata()
+            .map_err(|err| format!("failed to inspect output '{}': {err}", path.display()))?
+            .file_type();
+        if file_type.is_fifo() {
+            // A receiver can wait for this frame before submitting the next one.
+            return Ok(BufWriter::with_capacity(0, file));
+        }
+    }
     Ok(BufWriter::new(file))
 }
 
@@ -1649,6 +1662,53 @@ mod tests {
             file.write_all(b"FRAME\n").expect("write y4m frame marker");
             file.write_all(frame).expect("write y4m frame");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_fifo_delivers_small_writes_without_waiting_for_flush() {
+        use std::process::Command;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let path = temp_input_path("output_before_flush", "fifo");
+        let status = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(status.success());
+        let (sender, receiver) = mpsc::channel();
+        let reader_path = path.clone();
+        let reader = std::thread::spawn(move || {
+            let mut fifo = File::open(reader_path).unwrap();
+            let mut bytes = [0; 4];
+            fifo.read_exact(&mut bytes).unwrap();
+            let _ = sender.send(bytes);
+        });
+        let mut writer = create_optional_writer(Some(&path)).unwrap().unwrap();
+        writer.write_all(b"tiny").unwrap();
+        let before_flush = receiver.recv_timeout(Duration::from_secs(2));
+        flush_writer(&path, &mut writer).unwrap();
+        drop(writer);
+        reader.join().unwrap();
+        fs::remove_file(path).unwrap();
+
+        assert_eq!(
+            before_flush,
+            Ok(*b"tiny"),
+            "small FIFO output must arrive before an explicit flush"
+        );
+    }
+
+    #[test]
+    fn regular_output_keeps_buffered_writes() {
+        let path = temp_input_path("buffered_regular_output", "bin");
+        let mut writer = create_writer(&path).unwrap();
+        writer.write_all(b"tiny").unwrap();
+        let before_flush = fs::metadata(&path).unwrap().len();
+        flush_writer(&path, &mut writer).unwrap();
+        drop(writer);
+        let data = fs::read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(before_flush, 0);
+        assert_eq!(data, b"tiny");
     }
 
     #[test]
