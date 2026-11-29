@@ -169,8 +169,6 @@
       let video;
       let captureActive = false;
       let activeSession = 0;
-      let captureStartMs = 0;
-      let totalEncodeMs = 0;
       let lastProgressLogMs = 0;
       let activeUpload;
 
@@ -233,6 +231,51 @@
 
       function formatPsnr(value) {
         return Number.isFinite(value) ? value.toFixed(3) : String(value);
+      }
+
+      function elapsedMs(start, end) {
+        const delta = end - start;
+        return Number.isFinite(delta) && delta > 0 ? delta : null;
+      }
+
+      function startTiming() {
+        return { successfulCalls: 0, resolvedCalls: 0, totalMs: 0 };
+      }
+
+      function recordTiming(timing, ms) {
+        timing.successfulCalls += 1;
+        if (ms !== null) {
+          timing.resolvedCalls += 1;
+          timing.totalMs += ms;
+        }
+      }
+
+      function summarizeTiming(timing) {
+        const { successfulCalls, resolvedCalls, totalMs } = timing;
+        return {
+          successfulCalls,
+          resolvedCalls,
+          totalMs: successfulCalls > 0 && successfulCalls === resolvedCalls ? totalMs : null,
+        };
+      }
+
+      function summarizeEncode(timing) {
+        const result = summarizeTiming(timing);
+        const callsPerSecond = result.totalMs === null ? null : (result.successfulCalls * 1000) / result.totalMs;
+        return { ...result, callsPerSecond };
+      }
+
+      function timedWasmCall(call, timing) {
+        const start = performance.now();
+        const status = call();
+        const ms = elapsedMs(start, performance.now());
+        check(status);
+        recordTiming(timing, ms);
+        return ms;
+      }
+
+      function formatTiming(value, digits) {
+        return value === null ? "unavailable" : value.toFixed(digits);
       }
 
       function captureCropRect(videoElement, width, height) {
@@ -385,6 +428,7 @@
         if (len === 0) {
           return 0;
         }
+        const uploadStartMs = performance.now();
         await waitForUploadCapacity(upload, len);
         const ptr = wasm.ff_wasm_output_ptr();
         if (!ptr) {
@@ -393,6 +437,7 @@
         const chunk = new Uint8Array(memory.buffer, ptr, len).slice();
         upload.socket.send(chunk);
         wasm.ff_wasm_drain_output();
+        recordTiming(upload.timing.binaryUpload, elapsedMs(uploadStartMs, performance.now()));
         upload.bytesSent += chunk.byteLength;
         return chunk.byteLength;
       }
@@ -406,10 +451,12 @@
         }
         const outcome = { frames, bytes: upload.bytesSent };
         const message = JSON.stringify({ type: "finish", ...outcome });
+        const finishStartMs = performance.now();
         await waitForUploadCapacity(upload, message.length);
         upload.expectedFinish = outcome;
         upload.socket.send(message);
         const result = await waitForAcknowledgement(upload.finished, "finish");
+        upload.timing.finishAckMs = elapsedMs(finishStartMs, performance.now());
         if (upload.socket.readyState === WebSocket.OPEN) {
           upload.socket.close(1000, "finished");
         }
@@ -477,9 +524,14 @@
         const session = ++activeSession;
         activeUpload = upload;
         captureActive = true;
-        captureStartMs = performance.now();
-        totalEncodeMs = 0;
-        lastProgressLogMs = captureStartMs;
+        upload.timing = {
+          captureStartMs: performance.now(),
+          encode: startTiming(),
+          flush: startTiming(),
+          binaryUpload: startTiming(),
+          finishAckMs: null,
+        };
+        lastProgressLogMs = upload.timing.captureStartMs;
         els.start.disabled = true;
         els.stop.disabled = false;
         stream
@@ -541,14 +593,13 @@
               throw new Error(`RGBA frame length mismatch: canvas=${image.data.length}, wasm=${len}`);
             }
             new Uint8Array(memory.buffer, ptr, len).set(image.data);
-            const encodeStartMs = performance.now();
-            check(wasm.ff_wasm_encode_frame());
-            const encodeMs = performance.now() - encodeStartMs;
-            totalEncodeMs += encodeMs;
             const upload = activeUpload;
+            const encodeMs = timedWasmCall(wasm.ff_wasm_encode_frame, upload.timing.encode);
             upload.pendingStep = streamPendingOutput(upload);
             await upload.pendingStep;
-            maybeLogProgress(maxFrames, encodeMs);
+            if (captureActive && session === activeSession) {
+              maybeLogProgress(upload, maxFrames, encodeMs);
+            }
           } catch (error) {
             throw error;
           }
@@ -564,20 +615,19 @@
         }
       }
 
-      function maybeLogProgress(maxFrames, encodeMs) {
+      function maybeLogProgress(upload, maxFrames, encodeMs) {
         const now = performance.now();
         const frames = wasm.ff_wasm_encoded_frames();
         if (frames < maxFrames && now - lastProgressLogMs < 1000) {
           return;
         }
         lastProgressLogMs = now;
-        const wallMs = Math.max(1, now - captureStartMs);
-        const wallFps = (frames * 1000) / wallMs;
-        const encodeFps = totalEncodeMs > 0 ? (frames * 1000) / totalEncodeMs : 0;
+        const wallMs = elapsedMs(upload.timing.captureStartMs, now);
+        const wallFps = wallMs === null ? null : (frames * 1000) / wallMs;
+        const { callsPerSecond } = summarizeEncode(upload.timing.encode);
         const psnr = wasm.ff_wasm_psnr_all();
-        const bytes = activeUpload ? activeUpload.bytesSent : wasm.ff_wasm_encoded_bytes();
         log(
-          `encoded ${frames}/${maxFrames} frame(s), sent=${bytes} byte(s), wall=${wallFps.toFixed(2)} fps, encode=${encodeFps.toFixed(2)} fps, last=${encodeMs.toFixed(1)} ms, psnr=${formatPsnr(psnr)}`,
+          `encoded ${frames}/${maxFrames} frame(s), sent=${upload.bytesSent} byte(s), capture-wall-fps=${formatTiming(wallFps, 2)}, host-encode-calls/s=${formatTiming(callsPerSecond, 2)}, last-host-encode-ms=${formatTiming(encodeMs, 3)}, psnr=${formatPsnr(psnr)}`,
         );
       }
 
@@ -598,21 +648,27 @@
             return;
           }
           await uploadStream.pendingStep;
-          check(wasm.ff_wasm_flush());
+          timedWasmCall(wasm.ff_wasm_flush, uploadStream.timing.flush);
           if (wasm.ff_wasm_output_len() > 0) {
             await streamPendingOutput(uploadStream);
           }
 
+          const captureWallMs = elapsedMs(uploadStream.timing.captureStartMs, performance.now());
           const frames = wasm.ff_wasm_encoded_frames();
-          const wallMs = Math.max(1, performance.now() - captureStartMs);
-          const wallFps = (frames * 1000) / wallMs;
-          const encodeFps = totalEncodeMs > 0 ? (frames * 1000) / totalEncodeMs : 0;
           const psnr = wasm.ff_wasm_psnr_all();
-          log(
-            `finishing ${frames} frame(s), sent=${uploadStream ? uploadStream.bytesSent : 0} byte(s), wall=${wallFps.toFixed(2)} fps, encode=${encodeFps.toFixed(2)} fps, encode-time=${totalEncodeMs.toFixed(1)} ms, psnr=${formatPsnr(psnr)}`,
-          );
+          log(`finishing ${frames} frame(s), sent=${uploadStream.bytesSent} byte(s), psnr=${formatPsnr(psnr)}`);
 
           const result = await finishEncodedStream(uploadStream, frames);
+          log(`browser-host-timing/v1 ${JSON.stringify({
+            frames,
+            captureWallMs,
+            captureWallFps: captureWallMs === null ? null : (frames * 1000) / captureWallMs,
+            encodeBinding: summarizeEncode(uploadStream.timing.encode),
+            flushBinding: summarizeTiming(uploadStream.timing.flush),
+            binaryUpload: summarizeTiming(uploadStream.timing.binaryUpload),
+            finishAckMs: uploadStream.timing.finishAckMs,
+            rustWasmCodecTimingMs: null,
+          })}`);
           log(`saved ${result.bytes} byte(s) to ${result.path}`);
         } catch (error) {
           abortEncodedStream(uploadStream);

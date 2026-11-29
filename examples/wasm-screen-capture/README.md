@@ -35,6 +35,35 @@ calls succeed and encoding fails until configuration. `ff_wasm_abort` releases
 the session and discards any pending output. The encoded byte count is a
 counter. The server retains the intentional file recording.
 
+After the server acknowledges a saved recording, the browser emits one
+`browser-host-timing/v1` JSON log record. All intervals use the browser's
+`performance.now()` clock and milliseconds.
+
+| Field | Interval |
+| --- | --- |
+| `captureWallMs` | Capture setup complete through final flush output drain, before sending the finish message. This includes capture pacing, canvas readback, RGBA copy, encode, flush and binary upload. |
+| `encodeBinding` | Successful synchronous `ff_wasm_encode_frame` calls. This includes work in the binding such as RGBA conversion, codec execution, metrics and output queuing. |
+| `flushBinding` | The successful synchronous `ff_wasm_flush` call. |
+| `binaryUpload` | Successful nonempty output steps, including waiting for send capacity, copying, enqueuing and draining each chunk. |
+| `finishAckMs` | Finish message capacity wait, send and matching server acknowledgement. |
+| `rustWasmCodecTimingMs` | Unavailable. This WASM target has no Rust codec clock. |
+
+The encode, flush and binary upload intervals are included in capture wall.
+Binary upload ends when the browser has enqueued and drained the chunk.
+A coincident or invalid clock interval is represented by JSON `null`. Aggregated
+scopes report successful and clock-resolved counts, and their totals require
+every successful interval to resolve. `captureWallFps` divides saved frames by
+capture wall, and `encodeBinding.callsPerSecond` divides successful calls by
+the synchronous encode-binding total. Aborted captures produce no saved-record
+timing. Historical browser log fields retain their original interpretation.
+
+The deterministic host timing fixture runs the page module with a controlled
+clock and tests resolved, partially resolved, coincident and aborted samples:
+
+```sh
+node examples/wasm-screen-capture/test-host-timing.mjs
+```
+
 The Node.js regression runs the compiled WASM and checks multi-frame
 lossless native parity and required decoder output for both codecs:
 
