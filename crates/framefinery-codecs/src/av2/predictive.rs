@@ -264,12 +264,12 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         _ => false,
     };
     let padded_planar_layout = !input_format.is_rgb() && narrow_four_columns;
-    let padded_yuv420_layout = input_format == PixelFormat::Yuv420p8
+    let padded_wide_planar_layout = !input_format.is_rgb()
         && two_column_wide
         && tile_layout.regions[0].width != tile_layout.regions[1].width
         && tile_layout.regions.iter().all(|tile| tile.width <= 576);
     let eligible = colocated_layout
-        && (visible_geometry.is_coded() || padded_planar_layout || padded_yuv420_layout)
+        && (visible_geometry.is_coded() || padded_planar_layout || padded_wide_planar_layout)
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
     if (tile_layout.has_four_or_more_tile_columns() || wide_tile) && !eligible {
@@ -390,7 +390,10 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     )
     .ok();
     let palette_ref = palette.as_ref();
-    let trial_order = if padded_yuv420_layout && !visible_geometry.is_coded() {
+    let trial_order = if input_format == PixelFormat::Yuv420p8
+        && padded_wide_planar_layout
+        && !visible_geometry.is_coded()
+    {
         Av2LosslessInterTrialOrder::IntraFirstBoundedResidual
     } else if full_motion && motion_map.is_some() {
         Av2LosslessInterTrialOrder::ResidualFirstBoundedIntra
