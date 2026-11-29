@@ -292,6 +292,47 @@ fn retained_state_has_fixed_frame_slots_and_no_packet_history() {
 }
 
 #[test]
+fn lossless_regular_inter_reuses_reference_slot_and_preserves_owned_output() {
+    let format = PixelFormat::yuv420(10).unwrap();
+    let info = FrameInfo::new(510, 1080, format).unwrap();
+    let config = VideoEncoderConfig::new(CodecId::new("av2").unwrap(), info)
+        .with_rate_control(VideoRateControl::Lossless)
+        .with_reconstruction(ReconstructionMode::Frames)
+        .with_setting(VideoEncoderSetting::integer("gop", -1).unwrap());
+    let first = Frame::new(info, vec![0; info.expected_len()]).unwrap();
+    let mut changed = first.data().to_vec();
+    changed[2 * (8 * 510 + 8)] = 128;
+    let second = Frame::new(info, changed).unwrap();
+    let frames = [first, second.clone(), second];
+    let mut session = Av2EncoderSession::new(config.clone()).unwrap();
+
+    let first_output = session.encode_frame(frames[0].clone()).unwrap();
+    let reference = session.encoder.predictive_reference.as_ref().unwrap();
+    let slot = (reference.as_ptr(), reference.capacity());
+    let second_output = session.encode_frame(frames[1].clone()).unwrap();
+    assert!(!second_output.chunks[0].keyframe);
+    let reference = session.encoder.predictive_reference.as_ref().unwrap();
+    assert_eq!(
+        (reference.as_ptr(), reference.capacity()),
+        slot,
+        "regular inter replaced the reference allocation"
+    );
+    assert_eq!(second_output.reconstructions, [frames[1].clone()]);
+
+    let repeated_output = session.encode_frame(frames[2].clone()).unwrap();
+    assert!(!repeated_output.chunks[0].keyframe);
+    assert_eq!(repeated_output.reconstructions, [frames[2].clone()]);
+    assert_eq!(first_output.reconstructions, [frames[0].clone()]);
+    let mut bitstream = Vec::new();
+    let mut reconstruction = Vec::new();
+    for output in [first_output, second_output, repeated_output] {
+        bitstream.extend_from_slice(&output.chunks[0].data);
+        reconstruction.extend_from_slice(output.reconstructions[0].data());
+    }
+    assert_eq!((bitstream, reconstruction), source_encode(&config, &frames));
+}
+
+#[test]
 fn reconstruction_options_and_legacy_intra_keep_source_session_parity() {
     for legacy_intra in [false, true] {
         for reconstruction in [

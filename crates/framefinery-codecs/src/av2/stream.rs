@@ -234,7 +234,12 @@ impl Av2StreamEncoder {
                         })
                     {
                         keyframe = false;
-                        self.predictive_reference = Some(frame.to_vec());
+                        // Encoding used the previous reference, which can now
+                        // hold the current frame without another frame allocation.
+                        self.predictive_reference
+                            .as_mut()
+                            .expect("regular inter requires a previous reference")
+                            .copy_from_slice(frame);
                         (bitstream, reconstruction)
                     } else {
                         let result =
