@@ -933,7 +933,7 @@ fn av2_wide_lossless_colocated_modes_exclude_shifted_matches() {
 }
 
 #[test]
-fn av2_two_column_wide_tiles_admit_aligned_yuv420_and_padded_8_bit_inter() {
+fn av2_two_column_wide_tiles_admit_aligned_and_padded_yuv420_inter() {
     for pixel_format in [
         PixelFormat::Yuv420p8,
         "yuv420p10le".parse().expect("valid YUV420 10-bit format"),
@@ -971,7 +971,7 @@ fn av2_two_column_wide_tiles_admit_aligned_yuv420_and_padded_8_bit_inter() {
             ..geometry
         };
         assert_eq!(cropped.coded(), geometry);
-        assert_eq!(
+        let (_, reconstructed) =
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
                 cropped,
                 format,
@@ -980,21 +980,27 @@ fn av2_two_column_wide_tiles_admit_aligned_yuv420_and_padded_8_bit_inter() {
                 &reference,
                 1,
             )
-            .is_some(),
-            pixel_format == PixelFormat::Yuv420p8
-        );
+            .expect("changed padded two-column YUV420 frame should use inter");
+        assert_eq!(reconstructed, current);
     }
 }
 
 #[test]
 fn av2_padded_lossless_inter_follows_planar_tile_layout() {
-    let yuv420p10le: PixelFormat = "yuv420p10le".parse().expect("10-bit YUV420 format");
+    let yuv420p10le: PixelFormat = "yuv420p10le".parse().unwrap();
+    let yuv422p10le: PixelFormat = "yuv422p10le".parse().unwrap();
+    let yuv444p10le: PixelFormat = "yuv444p10le".parse().unwrap();
     for (width, pixel_format, expected_tiles, expect_inter) in [
         (1918, PixelFormat::Yuv422p8, (4, false), true),
         (1086, PixelFormat::Yuv420p8, (2, true), true),
-        (1086, yuv420p10le, (2, true), false),
+        (1086, yuv420p10le, (2, true), true),
+        (1086, PixelFormat::Yuv422p8, (2, true), true),
+        (1086, yuv422p10le, (2, true), true),
+        (1086, PixelFormat::Yuv444p8, (2, true), true),
+        (1086, yuv444p10le, (2, true), true),
         (1150, PixelFormat::Yuv420p8, (2, true), false),
-        (1086, PixelFormat::Yuv422p8, (2, true), false),
+        (1150, yuv420p10le, (2, true), false),
+        (1158, yuv444p10le, (2, true), false),
         (2054, PixelFormat::Yuv422p8, (4, true), false),
         (1918, PixelFormat::Gbrp8, (4, false), false),
         (1918, PixelFormat::Rgb24, (4, false), false),
@@ -1010,9 +1016,13 @@ fn av2_padded_lossless_inter_follows_planar_tile_layout() {
         assert_eq!((visible.crop_right(), visible.crop_bottom()), (2, 2));
         let format = Av2StreamFormat::from_pixel_format(pixel_format).expect("valid AV2 format");
         let pixel_count = Picture::expected_len(coded.width, coded.height, format.pixel_format());
-        let reference = vec![88; pixel_count];
+        let bytes_per_sample = format.bit_depth.bytes_per_sample();
+        let mut reference = vec![0; pixel_count];
+        for sample in reference.chunks_exact_mut(bytes_per_sample) {
+            sample[0] = 88;
+        }
         let mut current = reference.clone();
-        current[(visible.height - 1) * coded.width + visible.width - 1] = 112;
+        current[((visible.height - 1) * coded.width + visible.width - 1) * bytes_per_sample] = 112;
         let result =
             av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
                 visible,
