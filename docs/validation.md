@@ -561,6 +561,16 @@ measurement/gate gaps; use verified raw-sample metrics and explicit per-row revi
 until repaired. Preserve historical scores with their definitions, but do not
 present them as satisfying the intended product contract.
 
+For a fresh file-backed, unfiltered encode matrix, add `--write-recon --pooled-psnr`
+to `scripts/benchmark_encode_matrix.py`. It reads the exact source prefix and
+complete reconstruction after the timed encode, before cleanup. The row's
+`pooled_psnr` JSON records the measured frame count, sample depth, source-prefix
+and reconstruction hashes, and separate plane and all-sample SSE, sample count,
+and PSNR. It writes `"inf"` only for zero SSE. Direct Y4M inputs and materialized
+raw rows use the same sample arithmetic. Invalid or missing sample data fails the
+requested measurement. Historical `psnr_all_mean`, its legacy score and the
+timed encoder command retain their definitions. Old receipts have no pooled value.
+
 The existing optional score rejection command remains useful for triage; a zero
 exit is insufficient for acceptance:
 

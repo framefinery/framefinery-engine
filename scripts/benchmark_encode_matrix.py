@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from array import array
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -96,6 +97,11 @@ def main() -> int:
         action="store_true",
         help="write reconstruction artifacts and include recon_sha256 in the JSON report",
     )
+    parser.add_argument(
+        "--pooled-psnr",
+        action="store_true",
+        help="measure exact sequence SSE and PSNR after timing; requires --write-recon and filter-free file input",
+    )
     parser.add_argument("--reference-mode", choices=("off", "auto", "required"), default="off",
                         help="validate each encoded stream against an external decoder")
     parser.add_argument(
@@ -126,7 +132,12 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.rerender_json is not None:
+        if args.pooled_psnr:
+            parser.error("--pooled-psnr needs source and reconstruction, not --rerender-json")
         return rerender_report(args)
+
+    if args.pooled_psnr and not args.write_recon:
+        parser.error("--pooled-psnr requires --write-recon")
 
     if args.reference_mode != "off" and not args.write_recon:
         parser.error("reference validation requires --write-recon")
@@ -161,6 +172,12 @@ def main() -> int:
     ]
     if args.limit:
         cases = cases[: args.limit]
+    if args.pooled_psnr:
+        if not cases:
+            parser.error("--pooled-psnr selected no rows")
+        for _, _, vector in cases:
+            if should_use_source_filter(vector) or vector.filters:
+                parser.error(f"--pooled-psnr requires unfiltered file input: {vector.name}")
     total_cases = len(cases)
 
     generated_source_cache: dict[tuple[Any, ...], Path] = {}
@@ -470,6 +487,13 @@ def run_case(
         "reference_sha256": sha256_file(reference_recon) if reference_recon.exists() else None,
         "log": str(relpath(log)),
     }
+    if args.pooled_psnr:
+        try:
+            result["pooled_psnr"] = measure_pooled_psnr(vector, source_path, recon)
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"pooled PSNR failed for {vector.filename}: {error}; see {relpath(log)}") from error
+        if result["pooled_psnr"]["reconstruction_sha256"] != recon_sha256:
+            raise SystemExit(f"reconstruction changed during pooled PSNR: {vector.filename}")
     if av2_stats_path is not None:
         require_non_empty(av2_stats_path, "AV2 stats", vector.filename, log)
         result["av2_stats"] = str(relpath(av2_stats_path))
@@ -574,6 +598,93 @@ def cleanup_cached_vector_artifacts(
 ) -> None:
     for path in generated_source_cache.values():
         cleanup_vector_artifact(args, path)
+
+
+def measure_pooled_psnr(vector: generate_test_vectors.TestVector, source_path: Path,
+                        recon_path: Path) -> dict[str, Any]:
+    """Compare aligned decoded sample buffers without rounding per-frame measurements."""
+    pixels = vector.width * vector.height
+    packed = vector.fmt == "rgb24"
+    if vector.fmt in ("gbrp8", "rgb24"):
+        labels = ("r", "g", "b") if packed else ("g", "b", "r")
+        sizes = (pixels, pixels, pixels)
+        depth = 8
+    else:
+        labels = ("y", "u", "v")
+        depth = generate_test_vectors.yuv_bit_depth(vector.fmt)
+        _, (cw, ch) = generate_test_vectors.planar_yuv_plane_sizes(vector.width, vector.height, vector.fmt)
+        sizes = (pixels, cw * ch, cw * ch)
+    width_bytes = generate_test_vectors.bytes_per_sample(depth)
+    frame_bytes = sum(sizes) * width_bytes
+    if min(sizes) <= 0 or vector.frames <= 0 or frame_bytes != generate_test_vectors.raw_frame_len(vector):
+        raise ValueError("invalid geometry or empty interval")
+    if recon_path.stat().st_size != frame_bytes * vector.frames:
+        raise ValueError("reconstruction length differs from the requested interval")
+
+    peak = (1 << depth) - 1
+    totals = [0, 0, 0]
+    source_hash, recon_hash = hashlib.sha256(), hashlib.sha256()
+    y4m = source_path.suffix.lower() == ".y4m"
+    with source_path.open("rb") as source, recon_path.open("rb") as recon:
+        if y4m:
+            header = source.readline(65537)
+            if not header.endswith(b"\n"):
+                raise ValueError("invalid or oversized Y4M header")
+            metadata = generate_test_vectors.parse_y4m_metadata(header.decode("ascii").strip(), vector.name)
+            generate_test_vectors.validate_y4m_header(vector, metadata)
+        for ordinal in range(1, vector.frames + 1):
+            if y4m:
+                header = source.readline(65537)
+                if not header.endswith(b"\n") or not (header == b"FRAME\n" or header.startswith(b"FRAME ")):
+                    raise ValueError(f"missing or invalid Y4M frame marker at frame {ordinal}")
+            first, second = source.read(frame_bytes), recon.read(frame_bytes)
+            if len(first) != frame_bytes or len(second) != frame_bytes:
+                raise ValueError(f"truncated source or reconstruction at frame {ordinal}")
+            source_hash.update(first)
+            recon_hash.update(second)
+            start = 0
+            for index, size in enumerate(sizes):
+                end = start + size * width_bytes
+                if packed:
+                    src, rec = first[index::3], second[index::3]
+                else:
+                    src, rec = first[start:end], second[start:end]
+                totals[index] += exact_sample_sse(src, rec, width_bytes, peak)
+                start = end
+        if recon.read(1):
+            raise ValueError("reconstruction contains extra samples")
+
+    def metric(sse, count):
+        return {"sse": sse, "samples": count,
+                "psnr_db": 10 * math.log10(peak * peak * count / sse) if sse else "inf"}
+
+    counts = tuple(size * vector.frames for size in sizes)
+    return {
+        "version": "framefinery-pooled-sequence-psnr/v1",
+        "frames": vector.frames,
+        "bit_depth": depth,
+        "source_samples_sha256": source_hash.hexdigest(),
+        "reconstruction_sha256": recon_hash.hexdigest(),
+        "planes": {label: metric(sse, count) for label, sse, count in zip(labels, totals, counts, strict=True)},
+        "all": metric(sum(totals), sum(counts)),
+    }
+
+
+def exact_sample_sse(source: bytes, recon: bytes, width_bytes: int, peak: int) -> int:
+    if width_bytes == 1:
+        if source == recon:
+            return 0
+        return sum((first - second) ** 2 for first, second in zip(source, recon, strict=True))
+    first, second = array("H"), array("H")
+    for samples, data in ((first, source), (second, recon)):
+        samples.frombytes(data)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        if max(samples) > peak:
+            raise ValueError("sample exceeds the declared bit depth")
+    if first == second:
+        return 0
+    return sum((src - rec) ** 2 for src, rec in zip(first, second, strict=True))
 
 
 def mean_psnr_all(output: str) -> float | None:
