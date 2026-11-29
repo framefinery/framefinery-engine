@@ -9,7 +9,7 @@ fn write_eob_one_uv(writer: &mut Av2EntropyWriter) {
 }
 
 fn write_y_dc_level(writer: &mut Av2EntropyWriter, level: u16) {
-    let mut base_cdf = DEFAULT_COEFF_BASE_LF_EOB_Y_TX4X4_CTX0_CDF;
+    let mut base_cdf = DEFAULT_COEFF_BASE_LF_EOB_Y_TX4X4_CTX0_CDF[writer.coefficient_cdf_bank()];
     let base_symbol = usize::from(level.min(5) - 1);
     writer.write_symbol_with_static_cdf_key(
         "tile.coeff.y.dc_base_lf_eob_ctx0",
@@ -21,7 +21,7 @@ fn write_y_dc_level(writer: &mut Av2EntropyWriter, level: u16) {
     );
 
     if level > 4 {
-        let mut low_cdf = DEFAULT_COEFF_LPS_LF_CTX0_CDF;
+        let mut low_cdf = DEFAULT_COEFF_LPS_LF_CTX0_CDF[writer.coefficient_cdf_bank()];
         let low_symbol = usize::from((level - 1 - 4).min(3));
         writer.write_symbol_with_static_cdf_key(
             "tile.coeff.y.dc_low_range_lf_ctx0",
@@ -35,7 +35,7 @@ fn write_y_dc_level(writer: &mut Av2EntropyWriter, level: u16) {
 }
 
 fn write_uv_dc_level(writer: &mut Av2EntropyWriter, level: u16) {
-    let mut base_cdf = DEFAULT_COEFF_BASE_LF_EOB_UV_CTX0_CDF;
+    let mut base_cdf = DEFAULT_COEFF_BASE_LF_EOB_UV_CTX0_CDF[writer.coefficient_cdf_bank()];
     let base_symbol = usize::from(level.min(5) - 1);
     writer.write_symbol_with_static_cdf_key(
         "tile.coeff.uv.dc_base_lf_eob_ctx0",
@@ -56,19 +56,19 @@ fn write_y_dc_sign(writer: &mut Av2EntropyWriter, negative: bool, dc_sign_ctx: u
     let (name, mut cdf) = match dc_sign_ctx {
         0 => (
             "tile.coeff.y.dc_sign_negative_ctx0",
-            DEFAULT_DC_SIGN_Y_CTX0_CDF,
+            DEFAULT_DC_SIGN_Y_CTX0_CDF[writer.coefficient_cdf_bank()],
         ),
         1 => (
             "tile.coeff.y.dc_sign_negative_ctx1",
-            DEFAULT_DC_SIGN_Y_CTX1_CDF,
+            DEFAULT_DC_SIGN_Y_CTX1_CDF[writer.coefficient_cdf_bank()],
         ),
         2 => (
             "tile.coeff.y.dc_sign_negative_ctx2",
-            DEFAULT_DC_SIGN_Y_CTX2_CDF,
+            DEFAULT_DC_SIGN_Y_CTX2_CDF[writer.coefficient_cdf_bank()],
         ),
         _ => (
             "tile.coeff.y.dc_sign_negative_ctx0",
-            DEFAULT_DC_SIGN_Y_CTX0_CDF,
+            DEFAULT_DC_SIGN_Y_CTX0_CDF[writer.coefficient_cdf_bank()],
         ),
     };
     writer.write_symbol_with_static_cdf_key(
@@ -237,4 +237,34 @@ fn entropy_context_dc_sign(context: u8) -> i8 {
             0
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn coefficient_defaults_follow_frame_base_qindex() {
+    const TOP: u32 = 32768;
+    let mut skip_cdfs = Vec::new();
+    let mut eob_cdfs = Vec::new();
+    for (qindex, skip_ctx1, eob_ctx0) in [
+        (0, 1099, 1946),
+        (90, 1099, 1946),
+        (91, 2871, 1839),
+        (140, 2871, 1839),
+        (141, 4675, 3946),
+        (190, 4675, 3946),
+        (191, 4688, 5029),
+        (255, 4688, 5029),
+    ] {
+        let mut writer = Av2EntropyWriter::with_lossy_coefficients(qindex, false, true);
+        write_y_txb_nonzero(&mut writer, 1);
+        write_eob_one_y(&mut writer);
+        let payload = writer.finish();
+        assert_eq!(payload.fields.len(), 2);
+        assert_eq!(payload.fields[0].fh, Some(TOP - skip_ctx1));
+        assert_eq!(payload.fields[1].fh, Some(TOP - eob_ctx0));
+        skip_cdfs.push(payload.fields[0].fh);
+        eob_cdfs.push(payload.fields[1].fh);
+    }
+    assert_ne!(skip_cdfs[1], skip_cdfs[2]);
+    assert_ne!(eob_cdfs[3], eob_cdfs[4]);
 }

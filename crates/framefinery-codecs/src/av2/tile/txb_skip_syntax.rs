@@ -38,32 +38,32 @@ fn write_y_txb_skip(writer: &mut Av2EntropyWriter, skip_ctx: u8, all_zero: bool)
         1 => (
             "tile.coeff.y.txb_all_zero_tx4x4_ctx1",
             "tile.coeff.y.txb_nonzero_tx4x4_ctx1",
-            DEFAULT_TXB_SKIP_Y_TX4X4_CTX1_CDF,
+            DEFAULT_TXB_SKIP_Y_TX4X4_CTX1_CDF[writer.coefficient_cdf_bank()],
         ),
         2 => (
             "tile.coeff.y.txb_all_zero_tx4x4_ctx2",
             "tile.coeff.y.txb_nonzero_tx4x4_ctx2",
-            DEFAULT_TXB_SKIP_Y_TX4X4_CTX2_CDF,
+            DEFAULT_TXB_SKIP_Y_TX4X4_CTX2_CDF[writer.coefficient_cdf_bank()],
         ),
         3 => (
             "tile.coeff.y.txb_all_zero_tx4x4_ctx3",
             "tile.coeff.y.txb_nonzero_tx4x4_ctx3",
-            DEFAULT_TXB_SKIP_Y_TX4X4_CTX3_CDF,
+            DEFAULT_TXB_SKIP_Y_TX4X4_CTX3_CDF[writer.coefficient_cdf_bank()],
         ),
         4 => (
             "tile.coeff.y.txb_all_zero_tx4x4_ctx4",
             "tile.coeff.y.txb_nonzero_tx4x4_ctx4",
-            DEFAULT_TXB_SKIP_Y_TX4X4_CTX4_CDF,
+            DEFAULT_TXB_SKIP_Y_TX4X4_CTX4_CDF[writer.coefficient_cdf_bank()],
         ),
         5 => (
             "tile.coeff.y.txb_all_zero_tx4x4_ctx5",
             "tile.coeff.y.txb_nonzero_tx4x4_ctx5",
-            DEFAULT_TXB_SKIP_Y_TX4X4_CTX5_CDF,
+            DEFAULT_TXB_SKIP_Y_TX4X4_CTX5_CDF[writer.coefficient_cdf_bank()],
         ),
         _ => (
             "tile.coeff.y.txb_all_zero_tx4x4_ctx5",
             "tile.coeff.y.txb_nonzero_tx4x4_ctx5",
-            DEFAULT_TXB_SKIP_Y_TX4X4_CTX5_CDF,
+            DEFAULT_TXB_SKIP_Y_TX4X4_CTX5_CDF[writer.coefficient_cdf_bank()],
         ),
     };
     Av2TxbSkipSyntax {
@@ -89,32 +89,32 @@ fn write_y_inter_txb_skip(writer: &mut Av2EntropyWriter, skip_ctx: u8, all_zero:
         1 => (
             "tile.coeff.y.inter_txb_all_zero_tx4x4_ctx1",
             "tile.coeff.y.inter_txb_nonzero_tx4x4_ctx1",
-            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX1_CDF,
+            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX1_CDF[writer.coefficient_cdf_bank()],
         ),
         2 => (
             "tile.coeff.y.inter_txb_all_zero_tx4x4_ctx2",
             "tile.coeff.y.inter_txb_nonzero_tx4x4_ctx2",
-            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX2_CDF,
+            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX2_CDF[writer.coefficient_cdf_bank()],
         ),
         3 => (
             "tile.coeff.y.inter_txb_all_zero_tx4x4_ctx3",
             "tile.coeff.y.inter_txb_nonzero_tx4x4_ctx3",
-            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX3_CDF,
+            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX3_CDF[writer.coefficient_cdf_bank()],
         ),
         4 => (
             "tile.coeff.y.inter_txb_all_zero_tx4x4_ctx4",
             "tile.coeff.y.inter_txb_nonzero_tx4x4_ctx4",
-            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX4_CDF,
+            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX4_CDF[writer.coefficient_cdf_bank()],
         ),
         5 => (
             "tile.coeff.y.inter_txb_all_zero_tx4x4_ctx5",
             "tile.coeff.y.inter_txb_nonzero_tx4x4_ctx5",
-            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX5_CDF,
+            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX5_CDF[writer.coefficient_cdf_bank()],
         ),
         _ => (
             "tile.coeff.y.inter_txb_all_zero_tx4x4_ctx5",
             "tile.coeff.y.inter_txb_nonzero_tx4x4_ctx5",
-            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX5_CDF,
+            DEFAULT_TXB_SKIP_Y_INTER_TX4X4_CTX5_CDF[writer.coefficient_cdf_bank()],
         ),
     };
     Av2TxbSkipSyntax {
@@ -139,7 +139,7 @@ fn write_y_fsc_txb_skip(writer: &mut Av2EntropyWriter, all_zero: bool) {
         all_zero_name: "tile.coeff.y.txb_all_zero_fsc_tx4x4_ctx9",
         nonzero_name: "tile.coeff.y.txb_nonzero_fsc_tx4x4_ctx9",
         static_cdf_key: y_fsc_txb_skip_static_cdf_key(9),
-        cdf: DEFAULT_TXB_SKIP_Y_FSC_TX4X4_CTX9_CDF,
+        cdf: DEFAULT_TXB_SKIP_Y_FSC_TX4X4_CTX9_CDF[writer.coefficient_cdf_bank()],
     }
     .write(writer, all_zero);
 }
@@ -158,42 +158,42 @@ fn write_u_txb_skip(writer: &mut Av2EntropyWriter, skip_ctx: u8, use_fsc: bool, 
         6 if use_fsc => (
             "tile.coeff.u.txb_all_zero_fsc_tx4x4_ctx6",
             "tile.coeff.u.txb_nonzero_fsc_tx4x4_ctx6",
-            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX6_CDF,
+            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX6_CDF[writer.coefficient_cdf_bank()],
         ),
         6 => (
             "tile.coeff.u.txb_all_zero_tx4x4_ctx6",
             "tile.coeff.u.txb_nonzero_tx4x4_ctx6",
-            DEFAULT_TXB_SKIP_U_TX4X4_CTX6_CDF,
+            DEFAULT_TXB_SKIP_U_TX4X4_CTX6_CDF[writer.coefficient_cdf_bank()],
         ),
         7 if use_fsc => (
             "tile.coeff.u.txb_all_zero_fsc_tx4x4_ctx7",
             "tile.coeff.u.txb_nonzero_fsc_tx4x4_ctx7",
-            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX7_CDF,
+            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX7_CDF[writer.coefficient_cdf_bank()],
         ),
         7 => (
             "tile.coeff.u.txb_all_zero_tx4x4_ctx7",
             "tile.coeff.u.txb_nonzero_tx4x4_ctx7",
-            DEFAULT_TXB_SKIP_U_TX4X4_CTX7_CDF,
+            DEFAULT_TXB_SKIP_U_TX4X4_CTX7_CDF[writer.coefficient_cdf_bank()],
         ),
         8 if use_fsc => (
             "tile.coeff.u.txb_all_zero_fsc_tx4x4_ctx8",
             "tile.coeff.u.txb_nonzero_fsc_tx4x4_ctx8",
-            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX8_CDF,
+            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX8_CDF[writer.coefficient_cdf_bank()],
         ),
         8 => (
             "tile.coeff.u.txb_all_zero_tx4x4_ctx8",
             "tile.coeff.u.txb_nonzero_tx4x4_ctx8",
-            DEFAULT_TXB_SKIP_U_TX4X4_CTX8_CDF,
+            DEFAULT_TXB_SKIP_U_TX4X4_CTX8_CDF[writer.coefficient_cdf_bank()],
         ),
         _ if use_fsc => (
             "tile.coeff.u.txb_all_zero_fsc_tx4x4_ctx8",
             "tile.coeff.u.txb_nonzero_fsc_tx4x4_ctx8",
-            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX8_CDF,
+            DEFAULT_TXB_SKIP_U_FSC_TX4X4_CTX8_CDF[writer.coefficient_cdf_bank()],
         ),
         _ => (
             "tile.coeff.u.txb_all_zero_tx4x4_ctx8",
             "tile.coeff.u.txb_nonzero_tx4x4_ctx8",
-            DEFAULT_TXB_SKIP_U_TX4X4_CTX8_CDF,
+            DEFAULT_TXB_SKIP_U_TX4X4_CTX8_CDF[writer.coefficient_cdf_bank()],
         ),
     };
     Av2TxbSkipSyntax {
@@ -219,67 +219,67 @@ fn write_v_txb_skip(writer: &mut Av2EntropyWriter, skip_ctx: u8, all_zero: bool)
         0 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx0",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx0",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX0_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX0_CDF[writer.coefficient_cdf_bank()],
         ),
         1 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx1",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx1",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX1_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX1_CDF[writer.coefficient_cdf_bank()],
         ),
         2 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx2",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx2",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX2_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX2_CDF[writer.coefficient_cdf_bank()],
         ),
         3 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx3",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx3",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX3_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX3_CDF[writer.coefficient_cdf_bank()],
         ),
         4 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx4",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx4",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX4_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX4_CDF[writer.coefficient_cdf_bank()],
         ),
         5 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx5",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx5",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX5_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX5_CDF[writer.coefficient_cdf_bank()],
         ),
         6 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx6",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx6",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX6_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX6_CDF[writer.coefficient_cdf_bank()],
         ),
         7 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx7",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx7",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX7_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX7_CDF[writer.coefficient_cdf_bank()],
         ),
         8 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx8",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx8",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX8_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX8_CDF[writer.coefficient_cdf_bank()],
         ),
         9 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx9",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx9",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX9_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX9_CDF[writer.coefficient_cdf_bank()],
         ),
         10 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx10",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx10",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX10_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX10_CDF[writer.coefficient_cdf_bank()],
         ),
         11 => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx11",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx11",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX11_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX11_CDF[writer.coefficient_cdf_bank()],
         ),
         _ => (
             "tile.coeff.v.txb_all_zero_tx4x4_ctx11",
             "tile.coeff.v.txb_nonzero_tx4x4_ctx11",
-            DEFAULT_V_TXB_SKIP_TX4X4_CTX11_CDF,
+            DEFAULT_V_TXB_SKIP_TX4X4_CTX11_CDF[writer.coefficient_cdf_bank()],
         ),
     };
     Av2TxbSkipSyntax {
@@ -318,32 +318,32 @@ fn write_u_txb_skip_tx8x8(
         (false, 6) => (
             "tile.coeff.u.txb_all_zero_tx8x8_ctx6",
             "tile.coeff.u.txb_nonzero_tx8x8_ctx6",
-            DEFAULT_TXB_SKIP_U_TX8X8_CTX6_CDF,
+            DEFAULT_TXB_SKIP_U_TX8X8_CTX6_CDF[writer.coefficient_cdf_bank()],
         ),
         (false, 7) => (
             "tile.coeff.u.txb_all_zero_tx8x8_ctx7",
             "tile.coeff.u.txb_nonzero_tx8x8_ctx7",
-            DEFAULT_TXB_SKIP_U_TX8X8_CTX7_CDF,
+            DEFAULT_TXB_SKIP_U_TX8X8_CTX7_CDF[writer.coefficient_cdf_bank()],
         ),
         (false, 8) => (
             "tile.coeff.u.txb_all_zero_tx8x8_ctx8",
             "tile.coeff.u.txb_nonzero_tx8x8_ctx8",
-            DEFAULT_TXB_SKIP_U_TX8X8_CTX8_CDF,
+            DEFAULT_TXB_SKIP_U_TX8X8_CTX8_CDF[writer.coefficient_cdf_bank()],
         ),
         (true, 6) => (
             "tile.coeff.u.txb_all_zero_inter_tx8x8_ctx6",
             "tile.coeff.u.txb_nonzero_inter_tx8x8_ctx6",
-            DEFAULT_TXB_SKIP_U_INTER_TX8X8_CTX6_CDF,
+            DEFAULT_TXB_SKIP_U_INTER_TX8X8_CTX6_CDF[writer.coefficient_cdf_bank()],
         ),
         (true, 7) => (
             "tile.coeff.u.txb_all_zero_inter_tx8x8_ctx7",
             "tile.coeff.u.txb_nonzero_inter_tx8x8_ctx7",
-            DEFAULT_TXB_SKIP_U_INTER_TX8X8_CTX7_CDF,
+            DEFAULT_TXB_SKIP_U_INTER_TX8X8_CTX7_CDF[writer.coefficient_cdf_bank()],
         ),
         (true, 8) => (
             "tile.coeff.u.txb_all_zero_inter_tx8x8_ctx8",
             "tile.coeff.u.txb_nonzero_inter_tx8x8_ctx8",
-            DEFAULT_TXB_SKIP_U_INTER_TX8X8_CTX8_CDF,
+            DEFAULT_TXB_SKIP_U_INTER_TX8X8_CTX8_CDF[writer.coefficient_cdf_bank()],
         ),
         _ => unreachable!("normalized AV2 U TXB skip 8x8 context is in range"),
     };

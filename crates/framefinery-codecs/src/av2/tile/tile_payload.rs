@@ -261,8 +261,11 @@ pub(crate) fn av2_lossy_subsampled_tile_entropy_payload_for_region_with_fields(
         Some(adaptive_partition_features),
         None,
     );
-    let mut writer =
-        Av2EntropyWriter::with_cdf_updates_and_fields(!profile.disable_cdf_update, record_fields);
+    let mut writer = Av2EntropyWriter::with_lossy_coefficients(
+        base_qindex,
+        !profile.disable_cdf_update,
+        record_fields,
+    );
     let mut lossy = Av2LossySubsampledTileState::new(
         geometry,
         region,
@@ -493,8 +496,11 @@ pub(crate) fn av2_lossy_fixed_inter_intra_tile_entropy_payload_for_region_with_f
         chroma_format,
         block_modes,
     );
-    let mut writer =
-        Av2EntropyWriter::with_cdf_updates_and_fields(!profile.disable_cdf_update, record_fields);
+    let mut writer = Av2EntropyWriter::with_lossy_coefficients(
+        base_qindex,
+        !profile.disable_cdf_update,
+        record_fields,
+    );
     let mut lossy = Av2LossySubsampledTileState::new(
         geometry,
         region,

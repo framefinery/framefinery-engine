@@ -240,3 +240,114 @@ fn av2_required_reference_preserves_newmv_chroma_8_bit() {
 fn av2_required_reference_preserves_newmv_chroma_10_bit() {
     check_newmv_chroma(10);
 }
+
+fn coefficient_bank_frame(info: FrameInfo, changed: bool) -> Frame {
+    let mut bytes = vec![0; info.expected_len()];
+    let bits = info.format.bit_depth();
+    let subsampling = info.format.chroma_sampling().map_or((1, 1), |sampling| {
+        (sampling.subsample_x(), sampling.subsample_y())
+    });
+    let mut offset = 0;
+    for plane in 0..3 {
+        let (sx, sy) = if plane == 0 { (1, 1) } else { subsampling };
+        let (width, height) = (info.width / sx, info.height / sy);
+        for y in 0..height {
+            for x in 0..width {
+                let level = 58 + 23 * plane + (3 * x + 2 * y + 3 * plane) % 75;
+                let marker =
+                    changed && (12 / sx..36 / sx).contains(&x) && (8 / sy..24 / sy).contains(&y);
+                let value = level + if marker { 24 + (x + y) % 21 } else { 0 };
+                framefinery_api::write_planar_sample(
+                    &mut bytes,
+                    offset + y * width + x,
+                    (value as u16) << (bits.bits() - 8),
+                    bits,
+                )
+                .unwrap();
+            }
+        }
+        offset += width * height;
+    }
+    Frame::new(info, bytes).unwrap()
+}
+
+#[test]
+#[ignore = "requires FRAMEFINERY_AV2_DECODER; see docs/validation.md#incremental-session-reference-check"]
+fn av2_required_reference_decodes_lossy_coefficient_bank_transitions() {
+    let decoder = env::var_os("FRAMEFINERY_AV2_DECODER")
+        .expect("set FRAMEFINERY_AV2_DECODER to the pinned AVM decoder");
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::var_os("FRAMEFINERY_TEST_ARTIFACT_DIR")
+        .map_or_else(env::temp_dir, Into::into)
+        .join(format!(
+            "av2-coefficient-banks-{}-{stamp}",
+            std::process::id()
+        ));
+    fs::create_dir_all(&root).unwrap();
+    for (format, qp) in [
+        ("yuv420p8", 27),
+        ("yuv420p8", 28),
+        ("yuv420p8", 42),
+        ("yuv420p8", 43),
+        ("yuv420p8", 57),
+        ("yuv420p8", 58),
+        ("yuv420p8", 86),
+        ("yuv420p10le", 50),
+        ("yuv422p10le", 58),
+        ("yuv444p8", 50),
+        ("gbrp8", 50),
+    ] {
+        let directory = root.join(format!("{format}-QP{qp}"));
+        fs::create_dir(&directory).unwrap();
+        let info = FrameInfo::new(1024, 64, format.parse().unwrap()).unwrap();
+        let config = VideoEncoderConfig::new(CodecId::new("av2").unwrap(), info)
+            .with_frame_rate(FrameRate::new(15, 1).unwrap())
+            .with_rate_control(VideoRateControl::ConstantQuantizer(qp))
+            .with_reconstruction(ReconstructionMode::Frames)
+            .with_setting(VideoEncoderSetting::integer("gop", 3).unwrap());
+        let samples =
+            [false, true, true, false].map(|changed| coefficient_bank_frame(info, changed));
+        let mut session = framefinery_codecs::create_encoder(config.clone()).unwrap();
+        let mut owned_stream = Vec::new();
+        let mut owned_recon = Vec::new();
+        for source in &samples {
+            let step = session.encode_frame(source.clone()).unwrap();
+            assert_eq!(step.chunks.len(), 1);
+            assert_eq!(step.reconstructions.len(), 1);
+            owned_stream.extend_from_slice(&step.chunks[0].data);
+            owned_recon.extend_from_slice(step.reconstructions[0].data());
+        }
+        assert_eq!(session.flush().unwrap(), VideoEncodeOutput::default());
+        let pictures: Vec<_> = obu_types(&owned_stream)
+            .into_iter()
+            .filter(|kind| matches!(kind, 4 | 7 | 12))
+            .collect();
+        assert_eq!(pictures, [4, 7, 12, 4], "{format} QP{qp}");
+        let mut input = samples.iter();
+        let mut read = |target: &mut [u8]| {
+            Ok(input.next().is_some_and(|frame| {
+                target.copy_from_slice(frame.data());
+                true
+            }))
+        };
+        let mut stream = Vec::new();
+        let mut recon = Vec::new();
+        framefinery_codecs::encode_source(&config, &mut read, &mut stream, Some(&mut recon), None)
+            .unwrap();
+        assert!(
+            owned_stream == stream && owned_recon == recon,
+            "{format} QP{qp}"
+        );
+        fs::write(directory.join("internal.yuv"), &recon).unwrap();
+        let reference = decode_required(Path::new(&decoder), &directory, samples.len(), &stream);
+        assert_eq!(reference.len(), samples.len() * info.expected_len());
+        assert!(
+            reference == recon,
+            "reference/internal mismatch: {}",
+            directory.display()
+        );
+    }
+}

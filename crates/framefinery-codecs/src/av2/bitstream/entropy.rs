@@ -68,6 +68,7 @@ pub struct Av2EntropyWriter {
     fields: Vec<Av2EntropyField>,
     symbol_bits: usize,
     adaptive_cdf_updates: bool,
+    coefficient_cdf_bank: usize,
     adaptive_cdfs: Vec<Av2AdaptiveCdf>,
     adaptive_cdf_names: Vec<&'static str>,
     adaptive_cdf_name_ptrs: Vec<Av2StaticNameCacheEntry>,
@@ -134,6 +135,28 @@ impl Av2EntropyWriter {
     }
 
     pub fn with_cdf_updates_and_fields(adaptive_cdf_updates: bool, record_fields: bool) -> Self {
+        Self::with_coefficient_bank(adaptive_cdf_updates, record_fields, 0)
+    }
+
+    pub(crate) fn with_lossy_coefficients(
+        base_qindex: u16,
+        adaptive_cdf_updates: bool,
+        record_fields: bool,
+    ) -> Self {
+        let coefficient_cdf_bank = match base_qindex {
+            0..=90 => 0,
+            91..=140 => 1,
+            141..=190 => 2,
+            _ => 3,
+        };
+        Self::with_coefficient_bank(adaptive_cdf_updates, record_fields, coefficient_cdf_bank)
+    }
+
+    fn with_coefficient_bank(
+        adaptive_cdf_updates: bool,
+        record_fields: bool,
+        coefficient_cdf_bank: usize,
+    ) -> Self {
         Self {
             low: 0,
             rng: 0x8000,
@@ -144,6 +167,7 @@ impl Av2EntropyWriter {
             fields: Vec::new(),
             symbol_bits: 0,
             adaptive_cdf_updates,
+            coefficient_cdf_bank,
             adaptive_cdfs: Vec::new(),
             adaptive_cdf_names: Vec::new(),
             adaptive_cdf_name_ptrs: Vec::new(),
@@ -154,6 +178,11 @@ impl Av2EntropyWriter {
             adaptive_static_cdf_indices: [None; AV2_STATIC_CDF_LOOKUP_SIZE],
             record_fields,
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn coefficient_cdf_bank(&self) -> usize {
+        self.coefficient_cdf_bank
     }
 
     #[cfg(feature = "av2-sb-bit-profile")]

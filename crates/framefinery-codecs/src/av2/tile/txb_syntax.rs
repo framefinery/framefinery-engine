@@ -155,7 +155,7 @@ fn write_luma_palette_fsc_txb(
         let level = levels[pos];
         if scan_index == bob {
             let coeff_ctx = idtx_bob_context(scan_index);
-            let mut cdf = DEFAULT_COEFF_BASE_BOB_IDTX_CDFS[coeff_ctx];
+            let mut cdf = DEFAULT_COEFF_BASE_BOB_IDTX_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
             writer.write_symbol(
                 "tile.coeff.y.idtx_base_bob",
                 level.min(3) as usize - 1,
@@ -165,7 +165,7 @@ fn write_luma_palette_fsc_txb(
             );
         } else {
             let coeff_ctx = idtx_upper_levels_context(&levels, pos);
-            let mut cdf = DEFAULT_COEFF_BASE_IDTX_CDFS[coeff_ctx];
+            let mut cdf = DEFAULT_COEFF_BASE_IDTX_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
             writer.write_symbol(
                 "tile.coeff.y.idtx_base",
                 level.min(3) as usize,
@@ -190,7 +190,7 @@ fn write_luma_palette_fsc_txb(
         }
         let negative = coefficients[pos] < 0;
         let sign_ctx = idtx_sign_context(&levels, coefficients, pos);
-        let mut cdf = DEFAULT_IDTX_SIGN_CDFS[sign_ctx];
+        let mut cdf = DEFAULT_IDTX_SIGN_CDFS[writer.coefficient_cdf_bank()][sign_ctx];
         writer.write_symbol(
             "tile.coeff.y.idtx_sign_negative",
             usize::from(negative),
@@ -287,9 +287,10 @@ const EOB_UV_TX4X8_SYNTAX: Av2EobSyntax = Av2EobSyntax {
 fn write_eob<const CDF_SIZE: usize>(
     writer: &mut Av2EntropyWriter,
     eob: usize,
-    mut point_cdf: [u16; CDF_SIZE],
+    point_cdfs: &[[u16; CDF_SIZE]; 4],
     syntax: Av2EobSyntax,
 ) {
+    let mut point_cdf = point_cdfs[writer.coefficient_cdf_bank()];
     let (eob_pt, eob_extra) = eob_pos_token(eob);
     debug_assert_eq!(point_cdf.len(), syntax.point_symbols + 4);
     debug_assert!((1..=syntax.point_symbols).contains(&eob_pt));
@@ -306,7 +307,7 @@ fn write_eob<const CDF_SIZE: usize>(
     if eob_offset_bits > 0 {
         let eob_shift = eob_offset_bits - 1;
         let bit = (eob_extra & (1 << eob_shift)) != 0;
-        let mut extra_cdf = DEFAULT_EOB_EXTRA_CDF;
+        let mut extra_cdf = DEFAULT_EOB_EXTRA_CDF[writer.coefficient_cdf_bank()];
         writer.write_symbol_with_static_cdf_key(
             "tile.coeff.eob_extra_bit",
             AV2_STATIC_CDF_EOB_EXTRA,
@@ -324,7 +325,7 @@ fn write_eob_y(writer: &mut Av2EntropyWriter, eob: usize) {
     write_eob(
         writer,
         eob,
-        DEFAULT_EOB_MULTI16_Y_CTX0_CDF,
+        &DEFAULT_EOB_MULTI16_Y_CTX0_CDF,
         EOB_Y_TX4X4_SYNTAX,
     );
 }
@@ -333,7 +334,7 @@ fn write_eob_y_inter(writer: &mut Av2EntropyWriter, eob: usize) {
     write_eob(
         writer,
         eob,
-        DEFAULT_EOB_MULTI16_Y_INTER_CTX0_CDF,
+        &DEFAULT_EOB_MULTI16_Y_INTER_CTX0_CDF,
         EOB_Y_INTER_TX4X4_SYNTAX,
     );
 }
@@ -372,7 +373,7 @@ fn write_eob_uv(writer: &mut Av2EntropyWriter, eob: usize) {
     write_eob(
         writer,
         eob,
-        DEFAULT_EOB_MULTI16_UV_CTX2_CDF,
+        &DEFAULT_EOB_MULTI16_UV_CTX2_CDF,
         EOB_UV_TX4X4_SYNTAX,
     );
 }
@@ -381,7 +382,7 @@ fn write_eob_uv_tx8x8(writer: &mut Av2EntropyWriter, eob: usize) {
     write_eob(
         writer,
         eob,
-        DEFAULT_EOB_MULTI64_UV_CTX2_CDF,
+        &DEFAULT_EOB_MULTI64_UV_CTX2_CDF,
         EOB_UV_TX8X8_SYNTAX,
     );
 }
@@ -390,7 +391,7 @@ fn write_eob_uv_tx4x8(writer: &mut Av2EntropyWriter, eob: usize) {
     write_eob(
         writer,
         eob,
-        DEFAULT_EOB_MULTI32_UV_CTX2_CDF,
+        &DEFAULT_EOB_MULTI32_UV_CTX2_CDF,
         EOB_UV_TX4X8_SYNTAX,
     );
 }
@@ -430,7 +431,7 @@ fn write_chroma_coefficient_level<const SAMPLES: usize, Syntax>(
     if is_eob_coefficient {
         assert!(level > 0, "AV2 EOB coefficient must be non-zero");
         if limits {
-            let mut cdf = DEFAULT_COEFF_BASE_LF_EOB_UV_CDFS[coeff_ctx];
+            let mut cdf = DEFAULT_COEFF_BASE_LF_EOB_UV_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
             writer.write_symbol_with_static_cdf_key(
                 fields.base_lf_eob,
                 AV2_STATIC_CDF_COEFF_UV_BASE_LF_EOB_BASE + coeff_ctx,
@@ -440,7 +441,7 @@ fn write_chroma_coefficient_level<const SAMPLES: usize, Syntax>(
                 false,
             );
         } else {
-            let mut cdf = DEFAULT_COEFF_BASE_EOB_UV_CDFS[coeff_ctx];
+            let mut cdf = DEFAULT_COEFF_BASE_EOB_UV_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
             writer.write_symbol_with_static_cdf_key(
                 fields.base_eob,
                 AV2_STATIC_CDF_COEFF_UV_BASE_EOB_BASE + coeff_ctx,
@@ -460,7 +461,7 @@ fn write_chroma_coefficient_level<const SAMPLES: usize, Syntax>(
             }
         }
     } else if limits {
-        let mut cdf = DEFAULT_COEFF_BASE_LF_UV_CDFS[coeff_ctx];
+        let mut cdf = DEFAULT_COEFF_BASE_LF_UV_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
         writer.write_symbol_with_static_cdf_key(
             fields.base_lf,
             AV2_STATIC_CDF_COEFF_UV_BASE_LF_BASE + coeff_ctx,
@@ -470,7 +471,7 @@ fn write_chroma_coefficient_level<const SAMPLES: usize, Syntax>(
             false,
         );
     } else {
-        let mut cdf = DEFAULT_COEFF_BASE_UV_CDFS[coeff_ctx];
+        let mut cdf = DEFAULT_COEFF_BASE_UV_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
         writer.write_symbol_with_static_cdf_key(
             fields.base,
             AV2_STATIC_CDF_COEFF_UV_BASE_BASE + coeff_ctx,
@@ -503,7 +504,7 @@ fn write_luma_coefficient_level(
     if is_eob_coefficient {
         assert!(level > 0, "AV2 EOB coefficient must be non-zero");
         if limits {
-            let mut cdf = DEFAULT_COEFF_BASE_LF_EOB_Y_CDFS[coeff_ctx];
+            let mut cdf = DEFAULT_COEFF_BASE_LF_EOB_Y_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
             writer.write_symbol_with_static_cdf_key(
                 "tile.coeff.y.base_lf_eob",
                 AV2_STATIC_CDF_COEFF_Y_BASE_LF_EOB_BASE + coeff_ctx,
@@ -516,7 +517,7 @@ fn write_luma_coefficient_level(
                 write_luma_low_range(writer, levels, pos, true, level - 5);
             }
         } else {
-            let mut cdf = DEFAULT_COEFF_BASE_EOB_Y_CDFS[coeff_ctx];
+            let mut cdf = DEFAULT_COEFF_BASE_EOB_Y_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
             writer.write_symbol_with_static_cdf_key(
                 "tile.coeff.y.base_eob",
                 AV2_STATIC_CDF_COEFF_Y_BASE_EOB_BASE + coeff_ctx,
@@ -530,7 +531,7 @@ fn write_luma_coefficient_level(
             }
         }
     } else if limits {
-        let mut cdf = DEFAULT_COEFF_BASE_LF_Y_CDFS[coeff_ctx];
+        let mut cdf = DEFAULT_COEFF_BASE_LF_Y_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
         writer.write_symbol_with_static_cdf_key(
             "tile.coeff.y.base_lf",
             AV2_STATIC_CDF_COEFF_Y_BASE_LF_BASE + coeff_ctx,
@@ -543,7 +544,7 @@ fn write_luma_coefficient_level(
             write_luma_low_range(writer, levels, pos, true, level - 5);
         }
     } else {
-        let mut cdf = DEFAULT_COEFF_BASE_Y_CDFS[coeff_ctx];
+        let mut cdf = DEFAULT_COEFF_BASE_Y_CDFS[writer.coefficient_cdf_bank()][coeff_ctx];
         writer.write_symbol_with_static_cdf_key(
             "tile.coeff.y.base",
             AV2_STATIC_CDF_COEFF_Y_BASE_BASE + coeff_ctx,
@@ -567,7 +568,7 @@ fn write_luma_low_range(
 ) {
     let br_ctx = luma_br_context(levels, pos, lf);
     if lf {
-        let mut cdf = DEFAULT_COEFF_BR_LF_Y_CDFS[br_ctx];
+        let mut cdf = DEFAULT_COEFF_BR_LF_Y_CDFS[writer.coefficient_cdf_bank()][br_ctx];
         writer.write_symbol_with_static_cdf_key(
             "tile.coeff.y.low_range_lf",
             AV2_STATIC_CDF_COEFF_Y_BR_LF_BASE + br_ctx,
@@ -577,7 +578,7 @@ fn write_luma_low_range(
             false,
         );
     } else {
-        let mut cdf = DEFAULT_COEFF_BR_Y_CDFS[br_ctx];
+        let mut cdf = DEFAULT_COEFF_BR_Y_CDFS[writer.coefficient_cdf_bank()][br_ctx];
         writer.write_symbol_with_static_cdf_key(
             "tile.coeff.y.low_range",
             AV2_STATIC_CDF_COEFF_Y_BR_BASE + br_ctx,
@@ -599,7 +600,7 @@ fn write_chroma_low_range<const SAMPLES: usize, Syntax>(
     Syntax: Av2ChromaTxbSyntax<SAMPLES>,
 {
     let br_ctx = Syntax::br_context(levels, pos);
-    let mut cdf = DEFAULT_COEFF_BR_UV_CDFS[br_ctx];
+    let mut cdf = DEFAULT_COEFF_BR_UV_CDFS[writer.coefficient_cdf_bank()][br_ctx];
     writer.write_symbol_with_static_cdf_key(
         field_name,
         AV2_STATIC_CDF_COEFF_UV_BR_BASE + br_ctx,
@@ -617,7 +618,7 @@ fn write_idtx_low_range(
     level: u32,
 ) {
     let br_ctx = idtx_br_context(levels, pos);
-    let mut cdf = DEFAULT_COEFF_BR_IDTX_CDFS[br_ctx];
+    let mut cdf = DEFAULT_COEFF_BR_IDTX_CDFS[writer.coefficient_cdf_bank()][br_ctx];
     writer.write_symbol(
         "tile.coeff.y.idtx_low_range",
         (level - 3).min(3) as usize,
