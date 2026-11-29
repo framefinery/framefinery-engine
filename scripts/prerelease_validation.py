@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import benchmark_encode_matrix
+import qualified_campaign
 from benchmark_encode_matrix import sha256_file
 
 
@@ -47,7 +49,7 @@ class RunRecord:
     seconds: float
 
 
-def main() -> int:
+def main(argv=None, *, reviewer=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ff", type=Path, default=REPO_ROOT / "ff")
     parser.add_argument("--aomctc-root", default=os.environ.get("AOMCTC_ROOT", ""))
@@ -69,9 +71,19 @@ def main() -> int:
         action="store_true",
         help="regenerate Markdown from a completed live run receipt and its verified artifacts",
     )
-    args = parser.parse_args()
+    parser.add_argument("--qualified-campaign", type=Path,
+                        help="check a completed live receipt against an independently pinned campaign")
+    parser.add_argument("--campaign-sha256", help="SHA-256 received independently from the reviewer")
+    args = parser.parse_args(argv)
+    if bool(args.qualified_campaign) != bool(args.campaign_sha256):
+        parser.error("--qualified-campaign and --campaign-sha256 are required together")
+    if args.qualified_campaign and (args.report_only or args.reference_mode != "required"):
+        parser.error("qualified validation requires required references and a completed live receipt")
+    if reviewer is not None and not args.qualified_campaign:
+        parser.error("reviewer entry requires an independently pinned campaign")
+    args.evidence_root = reviewer["candidate_repo"] if reviewer is not None else REPO_ROOT
     for name in ("ff", "set_dir", "vector_dir", "encoded_dir", "validation_log_dir", "out_dir",
-                 "six_vector_baseline_json"):
+                 "six_vector_baseline_json", "qualified_campaign"):
         path = getattr(args, name)
         if path is not None:
             setattr(args, name, path.expanduser().resolve())
@@ -102,6 +114,31 @@ def main() -> int:
     matrix_path = matrix_out_dir / f"{matrix_name}.json"
     expected_commands.append(("six-vector-matrix", six_vector_command(args, matrix_out_dir, matrix_name)))
     receipt = run_dir / "pre-release-validation.json"
+
+    if args.qualified_campaign:
+        try:
+            candidate = qualified_campaign.source_identity(args.evidence_root)
+            candidate["binary_sha256"] = sha256_file(args.ff)
+            contract = qualified_campaign.pinned_json(args.qualified_campaign, args.campaign_sha256)
+            receipt_sha = contract["prerelease_receipt_sha256"]
+            records, matrix = existing_records(args, expected_commands, run_log_dir, matrix_path, receipt,
+                                               approved_receipt_sha=receipt_sha)
+            result = qualified_campaign.evaluate(args.qualified_campaign, args.campaign_sha256, contract,
+                candidate, receipt_sha, matrix, evidence_identity(args)["decoders"])
+            if receipt_sha != sha256_file(receipt) or candidate != (
+                qualified_campaign.source_identity(args.evidence_root) | {"binary_sha256": sha256_file(args.ff)}
+            ):
+                raise ValueError("candidate or live receipt changed during campaign evaluation")
+            if reviewer is not None:
+                reviewer["publish"](result | {"run_name": args.run_name})
+            else:
+                report = write_report(args, run_dir, records, matrix_path, matrix,
+                                      verdict="Qualified campaign checks passed (candidate preview only)")
+                print(f"OK: qualified campaign preview; wrote {relpath(report)}")
+        except (OSError, TypeError, ValueError, KeyError, SystemExit) as error:
+            print(f"error: qualified campaign held: {error}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.report_only:
         try:
@@ -327,11 +364,14 @@ def write_report(
     records: list[RunRecord],
     matrix_path: Path,
     matrix: dict | None,
+    *,
+    verdict: str = "Provisional evidence only",
 ) -> Path:
     report = run_dir / "pre-release-validation.md"
     lines = [
         f"# Pre-release Validation: {args.run_name}",
         "",
+        f"- Verdict: **{verdict}**",
         f"- Reference mode: `{args.reference_mode}`",
         f"- AOM CTC root: `{args.aomctc_root}`",
         f"- Predictive GOP: `av2=-1`, `vvc=-1`",
@@ -371,7 +411,8 @@ def evidence_identity(args: argparse.Namespace) -> dict:
     set_names = {*GEOMETRY_SWEEP_SETS, *(name for name, _ in REGRESSION_SETS),
                  "release-aomctc", args.six_vector_set}
     manifests = benchmark_encode_matrix.generate_test_vectors
-    files = [args.ff, *(REPO_ROOT / "scripts" / name for name in
+    evidence_root = getattr(args, "evidence_root", REPO_ROOT)
+    files = [args.ff, *(evidence_root / "scripts" / name for name in
                         ("prerelease_validation.py", "run_validation_set.py", "reference_tools.py",
                          "benchmark_encode_matrix.py", "generate_test_vectors.py"))]
     for directory in (args.set_dir, args.set_dir / manifests.LOCAL_SET_DIR):
@@ -383,8 +424,11 @@ def evidence_identity(args: argparse.Namespace) -> dict:
             "files": {str(path.resolve()): sha256_file(path) for path in files}}
 
 
-def load_matrix(args: argparse.Namespace, matrix_path: Path, decoders: dict) -> dict:
-    report = json.loads(matrix_path.read_text())
+def load_matrix(args: argparse.Namespace, matrix_path: Path, decoders: dict, approved_sha=None) -> dict:
+    data = matrix_path.read_bytes()
+    if approved_sha is not None and sha256(data).hexdigest() != approved_sha:
+        raise ValueError("six-vector matrix JSON differs from the live run receipt")
+    report = json.loads(data)
     expected = {"run_name": matrix_path.stem, "set": args.six_vector_set,
                 "ff": str(args.ff.resolve()), "av2_gop": -1, "vvc_gop": -1,
                 "av2_lossy_qp": args.av2_lossy_qp, "vvc_lossy_qp": args.vvc_lossy_qp,
@@ -429,8 +473,13 @@ def existing_records(
     run_log_dir: Path,
     matrix_path: Path,
     receipt: Path,
+    *,
+    approved_receipt_sha=None,
 ) -> tuple[list[RunRecord], dict]:
-    previous = json.loads(receipt.read_text())
+    if approved_receipt_sha is None:
+        previous = json.loads(receipt.read_bytes())
+    else:
+        previous = qualified_campaign.pinned_json(receipt, approved_receipt_sha)
     if previous["run_name"] != args.run_name or previous["identity"] != evidence_identity(args):
         raise ValueError("live run receipt identity differs from the requested run")
     records = []
@@ -440,9 +489,8 @@ def existing_records(
                 or step["log_sha256"] != sha256_file(log)):
             raise ValueError(f"{name}: live run receipt or log differs")
         records.append(RunRecord(name, command, log, "PASS", step["seconds"]))
-    if previous["matrix_sha256"] != sha256_file(matrix_path):
-        raise ValueError("six-vector matrix JSON differs from the live run receipt")
-    return records, load_matrix(args, matrix_path, previous["identity"]["decoders"])
+    return records, load_matrix(args, matrix_path, previous["identity"]["decoders"],
+                                approved_sha=previous["matrix_sha256"])
 
 
 def validation_table_section(record: RunRecord) -> list[str]:

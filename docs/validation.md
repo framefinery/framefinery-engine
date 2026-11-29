@@ -492,6 +492,9 @@ reconstruction, and matching external decoder reconstruction before allowing
 cleanup. The VVC fast-search setting is passed explicitly, including `off`.
 Runs made before the receipt was
 introduced need a new live run to produce verified reports.
+Reports from this route are provisional. The [qualified campaign workflow](qualified-release-campaign.md)
+checks a completed run against independently frozen coverage and uses a separate
+protected reviewer entry to issue a candidate-specific promotion receipt.
 The six-vector matrix keeps the native 4:2:0 AOM CTC rows as direct Y4M input,
 materializes derived 4:2:2/4:4:4 rows through `source_y4m_convert`, reuses them
 within the matrix run, and encodes the full-length RGB row from the persistent

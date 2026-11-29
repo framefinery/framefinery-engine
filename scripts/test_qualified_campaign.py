@@ -1,0 +1,456 @@
+"""Exercise the normal receipt route and the isolated reviewer trust boundary."""
+
+import argparse
+from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import prerelease_validation as pre
+import qualified_campaign as campaign
+import release_score as score
+import review_release_campaign as review
+
+
+def sha(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def write(path, data):
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    return sha(path)
+
+
+class QualifiedCampaignTest(unittest.TestCase):
+    run_name = "case"
+
+    def setUp(self):
+        storage = tempfile.TemporaryDirectory(dir=Path.home())
+        self.addCleanup(storage.cleanup)
+        self.root = Path(storage.name)
+        self.repo = self.root / "candidate"
+        self.repo.mkdir()
+        activity = self.repo / "scripts"
+        activity.mkdir()
+        for name in ("prerelease_validation", "run_validation_set", "benchmark_encode_matrix",
+                     "reference_tools", "generate_test_vectors"):
+            (activity / (name + ".py")).write_text("# opaque candidate input\n")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "synthetic candidate")
+
+        self.sets = self.root / "sets"
+        self.sets.mkdir()
+        key = "release-six-vectors-full"
+        columns = "name,width,height,frames,format,pattern,fps,lossless,codecs\n"
+        lines = [f"{name},{w},{h},{n},{fmt},black,{fps},true,av2|vvc\n"
+                 for name, (w, h, n, fmt, fps) in campaign.SCREEN.items()]
+        (self.sets / f"{key}.csv").write_text(columns + "".join(lines))
+        self.ff = self.root / "ff"
+        self.ff.write_text("candidate staged artifact")
+        self.decoder = self.root / "required-decoder"
+        self.decoder.write_text("test decoder pin")
+        self.decoder.chmod(0o700)
+        self.env = dict(FRAMEFINERY_DECODER=str(self.decoder))
+
+        self.output = self.root / "out"
+        self.run = self.output / self.run_name
+        self.logs = self.run / "logs"
+        self.logs.mkdir(parents=True)
+        matrix_dir = self.run / "encode_matrix"
+        matrix_dir.mkdir()
+        matrix_name = self.run_name + "-six-vectors-full"
+        self.matrix = matrix_dir / f"{matrix_name}.json"
+        self.receipt = self.run / "pre-release-validation.json"
+        opts = dict(ff=self.ff, aomctc_root=str(self.root), set_dir=self.sets, six_vector_set=key,
+                    av2_lossy_qp=24, vvc_lossy_qp=19, vvc_fast_search="lossless-speed",
+                    reference_mode="required", six_vector_baseline_json=None, evidence_root=self.repo,
+                    vector_dir=self.root / "vectors", encoded_dir=self.root / "encoded",
+                    validation_log_dir=self.root / "validation")
+        ns = self.evidence_args = argparse.Namespace(**opts)
+        self.argv = []
+        for k, value in opts.items():
+            if k not in ("six_vector_baseline_json", "evidence_root"):
+                self.argv.extend(("--" + k.replace("_", "-"), str(value)))
+        self.argv += ["--out-dir", str(self.output), "--run-name", self.run_name]
+        self.filenames = {v.name: v.filename for v in pre.benchmark_encode_matrix.load_vector_set(key, self.sets).vectors}
+        self.steps = []
+        commands = pre.validation_commands(ns) + [("six-vector-matrix", pre.six_vector_command(ns, matrix_dir, matrix_name))]
+        for name, command in commands:
+            log = self.logs / f"{pre.safe_name(name)}.log"
+            log.write_text("synthetic test, no encoder launched\n")
+            self.steps.append(dict(name=name, command=command, status="PASS", seconds=1, log_sha256=sha(log)))
+        with patch.dict(os.environ, self.env):
+            self.identity = pre.evidence_identity(ns)
+        self.dec = self.identity["decoders"]
+        self.candidate = campaign.source_identity(self.repo) | {"binary_sha256": sha(self.ff)}
+
+        self.header = dict(set=key, reference_mode="required", av2_gop=-1, vvc_gop=-1, av2_lossy_qp=24,
+                           vvc_lossy_qp=19, vvc_fast_search="lossless-speed")
+        self.matrix_data = self.header | dict(run_name=matrix_name, ff=str(self.ff), cleanup_output=True,
+            cleanup_vectors=True, write_recon=True, cleanup_recon=True, decoders=self.dec, skipped=0, results=[])
+        self.dashcam = self.root / "dashcam.json"
+        self.dashcam_data = dict(ff={"sha256": sha(self.ff)}, decoders=self.dec, rows=[])
+        self.conditions = []
+        self.payload = dict(version=score.VERSION, rows=[])
+        self.registry = dict(version=score.TRUST_VERSION, attestations=[], exceptions=[])
+        for codec in campaign.CODECS:
+            for mode in campaign.MODES:
+                for name, shape in campaign.SCREEN.items():
+                    self.add_condition("screen", name, codec, mode, shape)
+        for codec in campaign.CODECS:
+            for name,w,h,_, digest in campaign.FIXTURES:
+                self.add_condition("dashcam", name, codec, "lossless", (w,h,33,"gbrp8",10), digest)
+        self.add_condition("neighbor", "controlled-neighbor", "av2", "lossless", (8,8,2,"yuv420p8",15))
+        self.contract = self.root / "campaign.json"
+        self.trust_file = self.root / "trust.json"
+        self.score_file = self.root / "score.json"
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, stdout=subprocess.DEVNULL)
+
+    def add_condition(self, group, name, codec, mode, shape, source=None):
+        w,h,n,fmt,fps = shape
+        source = source or "a"*64
+        identity = dict(id=f"{group}-{name}-{codec}-{mode}", source_sha256=source, codec=codec, mode=mode,
+                        width=w, height=h, format=fmt, fps_num=fps, fps_den=1, frames=n,
+                        start_frame=0, settings_sha256="c"*64)
+        item = dict(bytes=12)
+        if group == "screen":
+            result = dict(codec=codec, mode_key=mode, mode=mode, vector=name, filename=self.filenames[name],
+                          width=w, height=h, frames=n, format=fmt, source_fps=fps,
+                          seconds=1.0, fps=float(n), duration_seconds=n/fps, bitrate_kbps=96/(n/fps)/1000,
+                          psnr_all_mean=40.0, bitstream_sha256="b"*64, recon_sha256=source,
+                          reference_status="PASS", reference_sha256=source, log="synthetic")
+            self.matrix_data["results"].append(result | item)
+        if group == "dashcam":
+            pin = dict(bytes=w*h*n*3, sha256=source)
+            self.dashcam_data["rows"].append(dict(name=name, width=w, height=h, frames=n, codec=codec,
+                status="PASS", source=pin, internal=pin, reference=pin, encoded=item | {"sha256":"b"*64}))
+        self.conditions.append(dict(group=group, asset=name, identity=identity, bitstream_sha256="b"*64, roles={}))
+        checks = dict.fromkeys(score.CHECKS, "pass")
+        if mode == "lossless":
+            checks["lossless_exact"] = "pass"
+        sample = lambda role,n: dict(role=role, encoded_bits=96, user_seconds=1.0, receipt_sha256=f"{n:064x}")
+        pairs = [{"ordinal":1, "samples":[sample("old",1),sample("new",2)]},
+                 {"ordinal":2, "samples":[sample("new",3),sample("old",4)]}]
+        comparison = dict(status="paired", evidence_sha256="d"*64, checks=checks, pairs=pairs)
+        if mode == "lossy":
+            comparison["quality"] = dict(method="equivalent-measured-point", predeclared=True,
+                plan_sha256="a"*64, evidence_sha256="a"*64, checks={
+                    key:dict(metric="Measured error", unit="error", old=1, new=1, max_abs_delta=0, risk="pass")
+                    for key in score.QUALITY})
+        self.payload["rows"].append(dict(identity=identity, candidate_binary_sha256=sha(self.ff),
+            comparisons={role: comparison | {"reference_binary_sha256": tag*64}
+                         for role, tag in (("parent","e"),("fixed","f"))}))
+
+    def seal(self, *, owner_exception=False, policy="a"*64):
+        self.registry["attestations"].clear()
+        self.registry["exceptions"].clear()
+        for condition, row in zip(self.conditions, self.payload["rows"], strict=True):
+            for role, comp in row["comparisons"].items():
+                key = score.comparison_key(row["identity"], row["candidate_binary_sha256"], role, comp)
+                record = dict(comparison_sha256=key, receipt_sha256="b"*64, reviewer="test reviewer")
+                self.registry["attestations"].append(record)
+                exact = (owner_exception and condition["asset"] == "screen_wayland_activity_rgb"
+                         and row["identity"]["codec"] == "av2" and row["identity"]["mode"] == "lossless"
+                         and role == "parent")
+                if exact:
+                    self.registry["exceptions"].append(record | dict(decision="accept-exact-tradeoff", scope="exact test"))
+                status = score.evaluate_comparison(row["identity"], row["candidate_binary_sha256"], role,
+                    comp, ({key:record}, {}), "test")["outcome"]
+                condition["roles"][role] = dict(binary_sha256=comp["reference_binary_sha256"],
+                    comparison_sha256=key, review_receipt_sha256=record["receipt_sha256"], outcome=status,
+                    decision="exact-exception" if exact else "within-tolerances",
+                    max_bits_increase_pct=0, max_user_cpu_increase_pct=0)
+        receipt_sha = write(self.receipt, dict(run_name=self.run_name, identity=self.identity, steps=self.steps,
+                                              matrix_sha256=write(self.matrix, self.matrix_data)))
+        pin = lambda path, data: dict(path=path.name, sha256=write(path,data))
+        return write(self.contract, dict(version=campaign.VERSION, policy_sha256=policy, candidate=self.candidate,
+            prerelease_receipt_sha256=receipt_sha, matrix_settings=self.header, metric_version=score.VERSION,
+            score_input=pin(self.score_file,self.payload), trust=pin(self.trust_file,self.registry),
+            dashcam=pin(self.dashcam,self.dashcam_data), conditions=self.conditions))
+
+    def invoke(self, digest, *extra):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(pre, "REPO_ROOT", self.repo), patch.dict(os.environ, self.env), redirect_stdout(stdout), redirect_stderr(stderr):
+            code = pre.main([*self.argv, "--qualified-campaign", str(self.contract), "--campaign-sha256", digest, *extra])
+        return code, stderr.getvalue()
+
+    def test_normal_route_and_provisional_rerender(self):
+        self.assertEqual(self.invoke(self.seal())[0],0)
+        report = self.run / "pre-release-validation.md"
+        self.assertIn("candidate preview only",report.read_text())
+        with patch.object(pre,"REPO_ROOT",self.repo), patch.dict(os.environ,self.env), redirect_stdout(io.StringIO()):
+            self.assertEqual(pre.main([*self.argv,"--report-only"]),0)
+        self.assertIn("Provisional evidence only",report.read_text())
+
+    def test_coherent_narrowing_with_new_candidate_digest(self):
+        # A self-consistent smaller candidate matrix, score and contract cannot replace the fixed inventory.
+        for i in reversed(range(4)):
+            self.conditions.pop(i)
+            self.payload["rows"].pop(i)
+            self.matrix_data["results"].pop(i)
+        status, reason = self.invoke(self.seal())
+        self.assertEqual(status,1)
+        self.assertIn("coverage",reason)
+
+    def test_rebased_candidate_and_rebased_campaign_digest(self):
+        original = self.seal()
+        self.ff.write_text("different candidate")
+        self.assertEqual(self.invoke(original)[0],1)
+        self.ff.write_text("candidate staged artifact")
+        self.conditions[-1]["asset"] = "swapped-neighbor"
+        self.seal()
+        self.assertIn("approved SHA-256 mismatch",self.invoke(original)[1])
+
+    def test_neighbor_breach_cannot_hide_behind_c09_exception(self):
+        target = self.payload["rows"][-1]["comparisons"]["parent"]
+        target["pairs"] = json.loads(json.dumps(target["pairs"]))
+        for pair in target["pairs"]:
+            for sample in pair["samples"]:
+                if sample["role"] == "new":
+                    sample["user_seconds"] = 1.1
+        status, reason = self.invoke(self.seal(owner_exception=True))
+        self.assertEqual(status,1)
+        self.assertIn("component tolerance breached",reason)
+
+    def test_missing_neighbor_and_unresolved_matrix_field(self):
+        self.conditions.pop()
+        self.payload["rows"].pop()
+        self.assertEqual(self.invoke(self.seal())[0],1)
+        self.add_condition("neighbor", "restored", "av2","lossless",(8,8,2,"yuv420p8",15))
+        del self.matrix_data["results"][0]["bitrate_kbps"]
+        self.assertIn("bitrate_kbps",self.invoke(self.seal())[1])
+
+    def install_reviewer(self, *, future_policy=False, start_at="2021-01-01T00:00:00Z"):
+        source = Path(pre.__file__).resolve().parents[1]
+        installation = self.root / "reviewer"
+        installation.mkdir()
+        manifest = installation / "VERIFIER.sha256"
+        lines = []
+        for relative in review.VERIFIER_FILES:
+            file = installation / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / relative, file)
+            lines.append(f"{sha(file)}  {relative}\n")
+        manifest.write_text("".join(lines))
+        digest = self.seal()
+        result = campaign.evaluate(self.contract, digest, json.loads(self.contract.read_bytes()), self.candidate,
+                                   sha(self.receipt), self.matrix_data, self.dec)
+        policy = installation / "policy.json"
+        definition = dict(version=1, active_from="2020-01-01T00:00:00Z",
+                          policy_conditions_sha256=result["policy_conditions_sha256"])
+        policy_sha = write(policy, definition)
+        if future_policy:
+            for name in ("diff", "approval"):
+                (installation / name).write_text("independently held transition evidence")
+            old = policy
+            policy = installation / "next-policy.json"
+            policy_sha = write(policy, definition | dict(version=2, active_from="2022-01-01T00:00:00Z",
+                transition=dict(previous=dict(path=old.name, sha256=sha(old)), reason="prospective policy",
+                    diff=dict(path="diff", sha256=sha(installation / "diff")),
+                    independent_approval=dict(path="approval", sha256=sha(installation / "approval")),
+                    approved_at="2021-08-01T00:00:00Z")))
+        protected_contract = installation / "campaign.json"
+        self.seal(policy=policy_sha)
+        for file in (self.contract, self.score_file, self.trust_file, self.dashcam):
+            shutil.copyfile(file, installation / file.name)
+        start = installation / "start.json"
+        start_sha = write(start, dict(campaign_started_at=start_at, run_name=self.run_name,
+            approved_at="2020-12-31T00:00:00Z", candidate=self.candidate,
+            policy_sha256=policy_sha, baseline_roles_sha256=result["baseline_roles_sha256"]))
+        self.promotion = installation / "promotion.json"
+        self.authority = installation / "authority.json"
+        authority_sha = write(self.authority, dict(candidate_repo=str(self.repo),
+            campaign=dict(path=protected_contract.name, sha256=sha(protected_contract)),
+            policy=dict(path=policy.name, sha256=policy_sha), preapproval=dict(path=start.name, sha256=start_sha),
+            prerelease_args=self.argv, promotion_receipt=self.promotion.name))
+        for item in installation.rglob("*"):
+            item.chmod(0o700 if item.is_dir() else 0o600)
+        installation.chmod(0o700)
+        self.reviewer_command = [sys.executable, "-I", str(installation / "scripts/review_release_campaign.py"),
+            "--verifier-manifest", str(manifest), "--verifier-sha256", sha(manifest),
+            "--authority", str(self.authority), "--authority-sha256", authority_sha]
+
+    def official(self, *flags):
+        return subprocess.run([*self.reviewer_command, *flags], env=os.environ | self.env, capture_output=True, text=True)
+
+    def test_protected_positive_and_create_once(self):
+        self.install_reviewer()
+        status = self.official()
+        self.assertEqual(status.returncode, 0, status.stderr)
+        initial = self.promotion.read_bytes()
+        result = json.loads(initial)
+        self.assertEqual(result["verdict"], "qualified-for-promotion")
+        self.assertEqual(result["candidate"], self.candidate)
+        self.assertEqual(result["conditions"], 29)
+        self.assertEqual(self.official().returncode, 1)
+        self.assertEqual(self.promotion.read_bytes(), initial)
+
+    def test_always_success_candidate_and_coherent_repins_never_authorize(self):
+        self.install_reviewer()
+        candidate_checker = self.repo / "scripts" / "prerelease_validation.py"
+        candidate_checker.write_text('print("qualified-for-promotion")\n')
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "replace checker")
+        self.ff.write_text("replaced binary")
+        self.candidate = campaign.source_identity(self.repo) | {"binary_sha256": sha(self.ff)}
+        self.dashcam_data["ff"]["sha256"] = sha(self.ff)
+        for row in self.payload["rows"]:
+            row["candidate_binary_sha256"] = sha(self.ff)
+        with patch.dict(os.environ, self.env):
+            self.identity = pre.evidence_identity(self.evidence_args)
+        forged = self.seal()
+        claimed = subprocess.check_output([sys.executable, str(candidate_checker)], text=True).strip()
+        self.assertEqual(claimed, "qualified-for-promotion")
+        (self.repo / "promotion.json").write_text(json.dumps(
+            {"verdict": claimed, "candidate": self.candidate, "campaign_sha256": forged}))
+        result = self.official()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("approved SHA-256 mismatch", result.stderr)
+        self.assertFalse(self.promotion.exists())
+
+    def test_policy_transition_cannot_rescue_earlier_acquisition(self):
+        self.install_reviewer(future_policy=True)
+        result = self.official()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("policy was not effective", result.stderr)
+        self.assertFalse(self.promotion.exists())
+
+    def test_resealed_measured_campaign_cannot_replace_frozen_neighbor_settings(self):
+        self.install_reviewer()
+        authority = json.loads(self.authority.read_bytes())
+        policy_sha = authority["policy"]["sha256"]
+        self.conditions[-1]["identity"]["settings_sha256"] = "9"*64
+        self.seal(policy=policy_sha)
+        for file in (self.contract, self.score_file, self.trust_file, self.dashcam):
+            shutil.copyfile(file, self.authority.parent / file.name)
+        authority["campaign"]["sha256"] = sha(self.contract)
+        self.reviewer_command[-1] = write(self.authority, authority)
+        result = self.official()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("differ from the active protected policy", result.stderr)
+        self.assertFalse(self.promotion.exists())
+
+    def test_make_qualified_route_runs_without_live_children(self):
+        source = Path(pre.__file__).resolve().parents[1]
+        for relative in review.VERIFIER_FILES:
+            target = self.repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / relative, target)
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "candidate scripts")
+        self.candidate = campaign.source_identity(self.repo) | {"binary_sha256": sha(self.ff)}
+        with patch.dict(os.environ, self.env):
+            self.identity = pre.evidence_identity(self.evidence_args)
+        digest = self.seal()
+        cmd = ["make", "-f", str(source / "Makefile"), "pre-release-validation",
+               f"AOMCTC_ROOT={self.root}", f"BUILD_BINARY={self.ff}", f"VALIDATION_SET_DIR={self.sets}",
+               f"VALIDATION_OUT_DIR={self.evidence_args.vector_dir}",
+               f"VALIDATION_ENCODED_DIR={self.evidence_args.encoded_dir}",
+               f"VALIDATION_LOG_DIR={self.evidence_args.validation_log_dir}",
+               f"PRE_RELEASE_OUT_DIR={self.output}", f"PRE_RELEASE_RUN={self.run_name}",
+               f"PRE_RELEASE_QUALIFIED_CAMPAIGN={self.contract}", f"PRE_RELEASE_CAMPAIGN_SHA256={digest}"]
+        official = subprocess.run(cmd, cwd=self.repo, env=os.environ | self.env, capture_output=True, text=True)
+        self.assertEqual(official.returncode, 0, official.stderr)
+        self.assertIn("qualified campaign preview", official.stdout)
+        cmd[-1] = "PRE_RELEASE_CAMPAIGN_SHA256=" + "0"*64
+        held = subprocess.run(cmd, cwd=self.repo, env=os.environ | self.env, capture_output=True, text=True)
+        self.assertNotEqual(held.returncode, 0)
+        self.assertIn("approved SHA-256 mismatch", held.stderr)
+
+    def test_consume_requires_protected_receipt_and_unchanged_candidate(self):
+        self.install_reviewer()
+        status = self.official()
+        self.assertEqual(status.returncode, 0, status.stderr)
+        receipt = self.promotion.read_bytes()
+        status = self.official("--consume")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(self.promotion.read_bytes(), receipt)
+
+        (self.repo / self.promotion.name).write_bytes(receipt)
+        self.promotion.unlink()
+        status = self.official("--consume")
+        self.assertEqual(status.returncode, 1)
+        self.assertIn(self.promotion.name, status.stderr)
+        self.assertFalse(self.promotion.exists())
+
+        self.promotion.write_bytes(receipt)
+        self.promotion.chmod(0o600)
+        attempted = json.loads(receipt)
+        attempted["authority_sha256"] = "b" * 64
+        write(self.promotion, attempted)
+        status = self.official("--consume")
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("receipt differs from current verification", status.stderr)
+        self.promotion.write_bytes(receipt)
+        self.ff.write_bytes(b"post-approval swap")
+        status = self.official("--consume")
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("differs", status.stderr)
+        self.assertEqual(self.promotion.read_bytes(), receipt)
+
+    def test_verifier_zero_without_callback_cannot_issue_or_consume(self):
+        self.install_reviewer()
+        installation = self.authority.parent
+        script = installation / "scripts/prerelease_validation.py"
+        script.write_text("def main(*args, **kwargs):\n    return 0\n")
+        manifest = installation / "VERIFIER.sha256"
+        original = manifest.read_text().splitlines()
+        manifest.write_text("".join(
+            f"{sha(script)}  scripts/prerelease_validation.py\n" if line.endswith("scripts/prerelease_validation.py")
+            else line + "\n" for line in original
+        ))
+        self.reviewer_command[self.reviewer_command.index("--verifier-sha256") + 1] = sha(manifest)
+        for flags in ((), ("--consume",)):
+            with self.subTest(flags=flags):
+                status = self.official(*flags)
+                self.assertEqual(status.returncode, 1)
+                self.assertIn("without complete campaign evidence", status.stderr)
+                self.assertNotIn("OK:", status.stdout)
+                self.assertFalse(self.promotion.exists())
+
+    def test_prospective_policy_allows_distinct_new_acquisition(self):
+        self.install_reviewer()
+        status = self.official()
+        self.assertEqual(status.returncode, 0, status.stderr)
+        old = self.promotion.read_bytes()
+        later = QualifiedCampaignTest()
+        later.run_name = "new-acquisition"
+        self.addCleanup(later.doCleanups)
+        later.setUp()
+        later.install_reviewer(future_policy=True, start_at="2022-02-01T00:00:00Z")
+        self.assertEqual(sha(self.authority.parent / "policy.json"), sha(later.authority.parent / "policy.json"))
+        status = later.official()
+        self.assertEqual(status.returncode, 0, status.stderr)
+        status = later.official("--consume")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        new = json.loads(later.promotion.read_bytes())
+        old_data = json.loads(old)
+        self.assertEqual(new["run_name"], later.run_name)
+        self.assertNotEqual(new["prerelease_receipt_sha256"], old_data["prerelease_receipt_sha256"])
+        self.assertNotEqual(new["policy_sha256"], old_data["policy_sha256"])
+        self.assertEqual(self.promotion.read_bytes(), old)
+
+    def test_new_start_cannot_use_preapproval_for_different_run(self):
+        self.install_reviewer(future_policy=True, start_at="2022-02-01T00:00:00Z")
+        authority = json.loads(self.authority.read_bytes())
+        preapproval_path = self.authority.parent / authority["preapproval"]["path"]
+        approval = json.loads(preapproval_path.read_bytes())
+        approval["run_name"] = "newly-preapproved-acquisition"
+        authority["preapproval"]["sha256"] = write(preapproval_path, approval)
+        self.reviewer_command[-1] = write(self.authority, authority)
+        status = self.official()
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("live run name differs", status.stderr)
+        self.assertFalse(self.promotion.exists())
