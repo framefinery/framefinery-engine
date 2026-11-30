@@ -266,8 +266,13 @@ fn av2_lossless_inter_profile(
     // Wide planar two-row tiles use only the colocated writer.
     let one_column_wide_planar =
         tile_layout.cols == 1 && tile_layout.rows == 2 && wide_tile && !input_format.is_rgb();
-    let padded_planar_layout =
-        one_column_wide_planar || (!input_format.is_rgb() && narrow_four_columns);
+    let padded_two_column_422 = two_column_wide
+        && bounded_wide_tile
+        && stream_format.chroma_format == Av2ChromaFormat::Yuv422
+        && input_format == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth);
+    let padded_planar_layout = one_column_wide_planar
+        || (!input_format.is_rgb() && narrow_four_columns)
+        || padded_two_column_422;
     let padded_wide_planar_layout = !input_format.is_rgb()
         && two_column_wide
         && tile_layout.regions[0].width != tile_layout.regions[1].width

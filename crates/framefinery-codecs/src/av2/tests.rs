@@ -2705,3 +2705,52 @@ fn av2_lossless_inter_profile_preserves_layout_boundaries() {
     assert_eq!(FullMotion.trial_order(false), ResidualFirst);
     assert_eq!(FullMotion.trial_order(true), ResidualFirstBoundedIntra);
 }
+
+#[test]
+fn padded_bounded_two_column_yuv422_uses_colocated_inter() {
+    use Av2LosslessInterProfile::{Colocated, FullMotion};
+    use Av2LosslessInterTrialOrder::ResidualFirst;
+
+    for (width, height, input, columns, rows, expected) in [
+        (1030, 63, "yuv422p8", 2, 1, Some(Colocated(ResidualFirst))),
+        (1150, 1079, "yuv422p8", 2, 2, Some(Colocated(ResidualFirst))),
+        (
+            1150,
+            1079,
+            "yuv422p10le",
+            2,
+            2,
+            Some(Colocated(ResidualFirst)),
+        ),
+        (
+            1910,
+            1078,
+            "yuv422p10le",
+            2,
+            2,
+            Some(Colocated(ResidualFirst)),
+        ),
+        (
+            1912,
+            1080,
+            "yuv422p10le",
+            2,
+            2,
+            Some(Colocated(ResidualFirst)),
+        ),
+        (1920, 1080, "yuv422p10le", 4, 2, Some(FullMotion)),
+        (1150, 1078, "yuv420p8", 2, 2, None),
+        (1910, 1078, "yuv444p10le", 2, 2, None),
+    ] {
+        let visible = Av2VideoGeometry { width, height };
+        let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(visible.coded());
+        let format: PixelFormat = input.parse().unwrap();
+        let stream = Av2StreamFormat::from_pixel_format(format).unwrap();
+        assert_eq!((layout.cols, layout.rows), (columns, rows));
+        assert_eq!(
+            av2_lossless_inter_profile(&layout, visible, stream, format),
+            expected,
+            "{width}x{height} {input}"
+        );
+    }
+}
