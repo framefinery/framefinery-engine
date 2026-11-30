@@ -310,14 +310,14 @@ fn av2_lossless_inter_profile(
     }
 }
 
-fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame<'frame>(
     visible_geometry: Av2VideoGeometry,
     stream_format: Av2StreamFormat,
     input_format: PixelFormat,
-    frame: &[u8],
+    frame: &'frame [u8],
     reference: &[u8],
     order_hint: u16,
-) -> Option<(Vec<u8>, Vec<u8>)> {
+) -> Option<(Vec<u8>, &'frame [u8])> {
     let geometry = visible_geometry.coded();
     let expected_len = Picture::expected_len(
         geometry.width,
@@ -475,7 +475,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         &Av2SyntaxPayload::default(),
     );
     append_obu(&mut out, Av2ObuType::RegularTileGroup, &payload);
-    Some((out, frame.to_vec()))
+    Some((out, frame))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

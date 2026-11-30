@@ -209,14 +209,15 @@ impl Av2StreamEncoder {
                 Av2ChromaFormat::Yuv420 | Av2ChromaFormat::Yuv422 | Av2ChromaFormat::Yuv444
             )
         {
-            let (bitstream, reconstruction) = if predictive_enabled {
+            let (bitstream, reconstruction): (_, Cow<'_, [u8]>) = if predictive_enabled {
                 let order_hint = av2_order_hint_for_frame(frame_index);
                 if predictive_frame && self.predictive_reference.as_deref() == Some(frame) {
                     let stage_start = stats::Av2StageStart::now();
                     keyframe = false;
-                    let result = av2_lossless_regular_sef_frame(frame, order_hint);
+                    let (bitstream, reconstruction) =
+                        av2_lossless_regular_sef_frame(frame, order_hint);
                     frame_stats.add_elapsed("lossless_show_existing_frame", stage_start);
-                    result
+                    (bitstream, Cow::Owned(reconstruction))
                 } else if predictive_frame {
                     if let Some((bitstream, reconstruction)) =
                         self.predictive_reference.as_deref().and_then(|reference| {
@@ -240,9 +241,9 @@ impl Av2StreamEncoder {
                             .as_mut()
                             .expect("regular inter requires a previous reference")
                             .copy_from_slice(frame);
-                        (bitstream, reconstruction)
+                        (bitstream, Cow::Borrowed(reconstruction))
                     } else {
-                        let result =
+                        let (bitstream, reconstruction) =
                             av2_lossless_subsampled_predictive_key_bitstream_and_reconstruction_for_frame(
                                 coded_geometry,
                                 visible_geometry,
@@ -255,10 +256,10 @@ impl Av2StreamEncoder {
                             );
                         self.predictive_headers_written = true;
                         self.predictive_reference = Some(frame.to_vec());
-                        result
+                        (bitstream, Cow::Owned(reconstruction))
                     }
                 } else {
-                    let result =
+                    let (bitstream, reconstruction) =
                         av2_lossless_subsampled_predictive_key_bitstream_and_reconstruction_for_frame(
                             coded_geometry,
                             visible_geometry,
@@ -271,17 +272,19 @@ impl Av2StreamEncoder {
                         );
                     self.predictive_headers_written = true;
                     self.predictive_reference = Some(frame.to_vec());
-                    result
+                    (bitstream, Cow::Owned(reconstruction))
                 }
             } else {
-                av2_lossless_subsampled_bitstream_and_reconstruction_for_frame(
-                    coded_geometry,
-                    visible_geometry,
-                    stream_format,
-                    frame,
-                    rgb_identity,
-                    &mut frame_stats,
-                )
+                let (bitstream, reconstruction) =
+                    av2_lossless_subsampled_bitstream_and_reconstruction_for_frame(
+                        coded_geometry,
+                        visible_geometry,
+                        stream_format,
+                        frame,
+                        rgb_identity,
+                        &mut frame_stats,
+                    );
+                (bitstream, Cow::Owned(reconstruction))
             };
             frame_stats.set_bitstream_bytes(bitstream.len());
             let stage_start = stats::Av2StageStart::now();
@@ -293,7 +296,7 @@ impl Av2StreamEncoder {
             frame_stats.add_elapsed("bitstream_write", stage_start);
             let stage_start = stats::Av2StageStart::now();
             let public_reconstruction = av2_public_reconstruction(
-                &reconstruction,
+                reconstruction.as_ref(),
                 coded_geometry,
                 visible_geometry,
                 stream_format.pixel_format(),

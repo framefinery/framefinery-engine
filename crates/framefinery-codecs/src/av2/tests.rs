@@ -964,7 +964,8 @@ fn av2_two_column_wide_tiles_admit_aligned_and_padded_yuv420_inter() {
                 1,
             )
             .expect("changed coded two-column YUV420 frame should use inter");
-        assert_eq!(reconstructed, current);
+        assert_eq!(reconstructed, current.as_slice());
+        assert_eq!(reconstructed.as_ptr(), current.as_ptr());
 
         let cropped = Av2VideoGeometry {
             width: 1030,
@@ -981,7 +982,8 @@ fn av2_two_column_wide_tiles_admit_aligned_and_padded_yuv420_inter() {
                 1,
             )
             .expect("changed padded two-column YUV420 frame should use inter");
-        assert_eq!(reconstructed, current);
+        assert_eq!(reconstructed, current.as_slice());
+        assert_eq!(reconstructed.as_ptr(), current.as_ptr());
     }
 }
 
