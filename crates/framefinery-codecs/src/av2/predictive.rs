@@ -219,6 +219,92 @@ fn av2_lossy_subsampled_zero_mv_inter_tiles_bitstream_and_reconstruction_for_fra
     Some((out, reconstruction))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Av2LosslessInterProfile {
+    Legacy,
+    Colocated(Av2LosslessInterTrialOrder),
+    FullMotion,
+}
+
+impl Av2LosslessInterProfile {
+    fn trial_order(self, has_motion_map: bool) -> Av2LosslessInterTrialOrder {
+        match self {
+            Self::Colocated(order) => order,
+            Self::FullMotion if has_motion_map => {
+                Av2LosslessInterTrialOrder::ResidualFirstBoundedIntra
+            }
+            Self::Legacy | Self::FullMotion => Av2LosslessInterTrialOrder::ResidualFirst,
+        }
+    }
+}
+
+fn av2_lossless_inter_profile(
+    tile_layout: &Av2TileLayout,
+    visible_geometry: Av2VideoGeometry,
+    stream_format: Av2StreamFormat,
+    input_format: PixelFormat,
+) -> Option<Av2LosslessInterProfile> {
+    if tile_layout.is_single_tile() {
+        return None;
+    }
+    let aligned = visible_geometry.is_coded();
+    let wide_tile = tile_layout.has_lossless_regular_inter_wide_tile();
+    let two_column_wide = tile_layout.cols == 2 && wide_tile;
+    let narrow_four_columns = tile_layout.cols == 4 && !wide_tile;
+    let bounded_wide_tile = tile_layout.has_bounded_planar_wide_tile();
+    let rgb_identity = matches!(input_format, PixelFormat::Gbrp8 | PixelFormat::Rgb24);
+    let colocated_layout = match stream_format.chroma_format {
+        Av2ChromaFormat::Yuv420 => narrow_four_columns || two_column_wide || bounded_wide_tile,
+        Av2ChromaFormat::Yuv422 => narrow_four_columns || bounded_wide_tile,
+        Av2ChromaFormat::Yuv444 if rgb_identity => tile_layout.cols == 4,
+        Av2ChromaFormat::Yuv444 if !input_format.is_rgb() => {
+            narrow_four_columns || bounded_wide_tile
+        }
+        _ => false,
+    };
+    // The one-column layout is selected below the two-column transition.
+    // Wide planar two-row tiles use only the colocated writer.
+    let one_column_wide_planar =
+        tile_layout.cols == 1 && tile_layout.rows == 2 && wide_tile && !input_format.is_rgb();
+    let padded_planar_layout =
+        one_column_wide_planar || (!input_format.is_rgb() && narrow_four_columns);
+    let padded_wide_planar_layout = !input_format.is_rgb()
+        && two_column_wide
+        && tile_layout.regions[0].width != tile_layout.regions[1].width
+        && tile_layout.regions.iter().all(|tile| tile.width <= 576);
+    let eligible = (colocated_layout || one_column_wide_planar)
+        && (aligned || padded_planar_layout || padded_wide_planar_layout)
+        && matches!(stream_format.bit_depth.bits(), 8 | 10)
+        && matches!(tile_layout.rows, 1 | 2);
+    if !eligible {
+        return if tile_layout.has_four_or_more_tile_columns() || wide_tile {
+            None
+        } else {
+            Some(Av2LosslessInterProfile::Legacy)
+        };
+    }
+    let full_motion_420 = stream_format.chroma_format == Av2ChromaFormat::Yuv420
+        && (narrow_four_columns || two_column_wide);
+    let full_motion_422 = stream_format.chroma_format == Av2ChromaFormat::Yuv422
+        && input_format == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth)
+        && narrow_four_columns;
+    let full_motion_rgb = rgb_identity
+        && tile_layout.cols == 4
+        && tile_layout.regions.iter().all(|tile| tile.width <= 640);
+    let full_motion = aligned && (full_motion_420 || full_motion_422 || full_motion_rgb);
+    if full_motion {
+        Some(Av2LosslessInterProfile::FullMotion)
+    } else {
+        let order =
+            if input_format == PixelFormat::Yuv420p8 && padded_wide_planar_layout && !aligned {
+                Av2LosslessInterTrialOrder::IntraFirstBoundedResidual
+            } else {
+                Av2LosslessInterTrialOrder::ResidualFirst
+            };
+        Some(Av2LosslessInterProfile::Colocated(order))
+    }
+}
+
 fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
     visible_geometry: Av2VideoGeometry,
     stream_format: Av2StreamFormat,
@@ -243,58 +329,9 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     )
     .ok()?;
     let tile_layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry);
-    if tile_layout.is_single_tile() {
-        return None;
-    }
-    let wide_tile = tile_layout.has_lossless_regular_inter_wide_tile();
-    let two_column_wide = tile_layout.cols == 2 && wide_tile;
-    let narrow_four_columns = tile_layout.cols == 4 && !wide_tile;
-    let bounded_wide_tile = tile_layout.has_bounded_planar_wide_tile();
-    let colocated_layout = match stream_format.chroma_format {
-        Av2ChromaFormat::Yuv420 => narrow_four_columns || two_column_wide || bounded_wide_tile,
-        Av2ChromaFormat::Yuv422 => narrow_four_columns || bounded_wide_tile,
-        Av2ChromaFormat::Yuv444
-            if matches!(input_format, PixelFormat::Gbrp8 | PixelFormat::Rgb24) =>
-        {
-            tile_layout.cols == 4
-        }
-        Av2ChromaFormat::Yuv444 if !input_format.is_rgb() => {
-            narrow_four_columns || bounded_wide_tile
-        }
-        _ => false,
-    };
-    // The one-column layout is selected below the two-column transition.
-    // Wide planar two-row tiles use only the colocated writer.
-    let one_column_wide_planar =
-        tile_layout.cols == 1 && tile_layout.rows == 2 && wide_tile && !input_format.is_rgb();
-    let padded_planar_layout =
-        one_column_wide_planar || (!input_format.is_rgb() && narrow_four_columns);
-    let padded_wide_planar_layout = !input_format.is_rgb()
-        && two_column_wide
-        && tile_layout.regions[0].width != tile_layout.regions[1].width
-        && tile_layout.regions.iter().all(|tile| tile.width <= 576);
-    let eligible = (colocated_layout || one_column_wide_planar)
-        && (visible_geometry.is_coded() || padded_planar_layout || padded_wide_planar_layout)
-        && matches!(stream_format.bit_depth.bits(), 8 | 10)
-        && matches!(tile_layout.rows, 1 | 2);
-    if (tile_layout.has_four_or_more_tile_columns() || wide_tile) && !eligible {
-        return None;
-    }
-    let full_motion_420 = stream_format.chroma_format == Av2ChromaFormat::Yuv420
-        && visible_geometry.is_coded()
-        && (narrow_four_columns || two_column_wide);
-    let full_motion_422 = input_format
-        == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth)
-        && stream_format.chroma_format == Av2ChromaFormat::Yuv422
-        && matches!(stream_format.bit_depth.bits(), 8 | 10)
-        && visible_geometry.is_coded()
-        && narrow_four_columns;
-    let full_motion_rgb = visible_geometry.is_coded()
-        && matches!(input_format, PixelFormat::Gbrp8 | PixelFormat::Rgb24)
-        && tile_layout.cols == 4
-        && tile_layout.regions.iter().all(|tile| tile.width <= 640);
-    let full_motion = full_motion_420 || full_motion_422 || full_motion_rgb;
-    let colocated_only = eligible && !full_motion;
+    let inter_profile =
+        av2_lossless_inter_profile(&tile_layout, visible_geometry, stream_format, input_format)?;
+    let colocated_only = matches!(inter_profile, Av2LosslessInterProfile::Colocated(_));
 
     let mut zero_mv_tiles = Vec::with_capacity(tile_layout.tile_count());
     let mut motion_search_regions = Vec::new();
@@ -395,16 +432,7 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
     )
     .ok();
     let palette_ref = palette.as_ref();
-    let trial_order = if input_format == PixelFormat::Yuv420p8
-        && padded_wide_planar_layout
-        && !visible_geometry.is_coded()
-    {
-        Av2LosslessInterTrialOrder::IntraFirstBoundedResidual
-    } else if full_motion && motion_map.is_some() {
-        Av2LosslessInterTrialOrder::ResidualFirstBoundedIntra
-    } else {
-        Av2LosslessInterTrialOrder::ResidualFirst
-    };
+    let trial_order = inter_profile.trial_order(motion_map.is_some());
     let tile_payloads = tile_workers::map_av2_tile_jobs(tile_layout.tile_count(), |index| {
         av2_lossless_predictive_tile_payload_for_mode(
             tile_layout.regions[index],
@@ -458,7 +486,7 @@ enum Av2PredictiveTileMode {
     Intra,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Av2LosslessInterTrialOrder {
     ResidualFirst,
     ResidualFirstBoundedIntra,

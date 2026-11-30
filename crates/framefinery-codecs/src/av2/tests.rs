@@ -2578,3 +2578,130 @@ fn av2_aligned_rgb_identity_reuses_displaced_exact_blocks() {
         previous = Some(output);
     }
 }
+
+#[test]
+fn av2_lossless_inter_profile_preserves_layout_boundaries() {
+    use Av2LosslessInterProfile::{Colocated, FullMotion, Legacy};
+    use Av2LosslessInterTrialOrder::{
+        IntraFirstBoundedResidual, ResidualFirst, ResidualFirstBoundedIntra,
+    };
+
+    for (width, height, input, shape, expected) in [
+        (512, 64, "yuv420p8", (1, 1), None),
+        (510, 1078, "yuv422p8", (1, 2), Some(Legacy)),
+        (
+            518,
+            1078,
+            "yuv422p10le",
+            (1, 2),
+            Some(Colocated(ResidualFirst)),
+        ),
+        (520, 1080, "gbrp8", (1, 2), None),
+        (1024, 1080, "rgb24", (2, 2), Some(Legacy)),
+        (1088, 64, "yuv420p10le", (2, 1), Some(FullMotion)),
+        (
+            1086,
+            62,
+            "yuv420p8",
+            (2, 1),
+            Some(Colocated(IntraFirstBoundedResidual)),
+        ),
+        (
+            1086,
+            62,
+            "yuv420p10le",
+            (2, 1),
+            Some(Colocated(ResidualFirst)),
+        ),
+        (1150, 1078, "yuv420p8", (2, 2), None),
+        (1280, 1080, "gbrp8", (2, 2), None),
+        (
+            1912,
+            1080,
+            "yuv444p10le",
+            (2, 2),
+            Some(Colocated(ResidualFirst)),
+        ),
+        (1910, 1078, "yuv444p10le", (2, 2), None),
+        (
+            1918,
+            1078,
+            "yuv422p8",
+            (4, 2),
+            Some(Colocated(ResidualFirst)),
+        ),
+        (1920, 1080, "yuv422p10le", (4, 2), Some(FullMotion)),
+        (
+            1920,
+            1080,
+            "yuv444p10le",
+            (4, 2),
+            Some(Colocated(ResidualFirst)),
+        ),
+        (1918, 1078, "rgb24", (4, 2), None),
+        (2560, 1080, "rgb24", (4, 2), Some(FullMotion)),
+        (2568, 1080, "rgb24", (4, 2), Some(Colocated(ResidualFirst))),
+        (2568, 1080, "yuv444p10le", (4, 2), None),
+    ] {
+        let visible = Av2VideoGeometry { width, height };
+        let format: PixelFormat = input.parse().unwrap();
+        let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(visible.coded());
+        assert_eq!((layout.cols, layout.rows), shape);
+        let stream = Av2StreamFormat::from_pixel_format(format).unwrap();
+        let profile = av2_lossless_inter_profile(&layout, visible, stream, format);
+        assert_eq!(profile, expected, "{width}x{height} {input}");
+    }
+
+    let input = PixelFormat::Yuv420p8;
+    let format = Av2StreamFormat::from_pixel_format(input).unwrap();
+    for (geometry, cols, rows, expected) in [
+        (
+            Av2VideoGeometry {
+                width: 512,
+                height: 1080,
+            },
+            0,
+            2,
+            Some(Legacy),
+        ),
+        (
+            Av2VideoGeometry {
+                width: 520,
+                height: 1080,
+            },
+            0,
+            2,
+            None,
+        ),
+        (
+            Av2VideoGeometry {
+                width: 1920,
+                height: 1080,
+            },
+            3,
+            1,
+            None,
+        ),
+    ] {
+        let layout = Av2TileLayout::uniform_for_geometry(geometry, cols, rows);
+        assert_eq!(
+            av2_lossless_inter_profile(&layout, geometry, format, input),
+            expected
+        );
+    }
+    let geometry = Av2VideoGeometry {
+        width: 1920,
+        height: 1080,
+    };
+    let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry);
+    let invalid = Av2StreamFormat {
+        bit_depth: SampleBitDepth::new(12).unwrap(),
+        ..format
+    };
+    assert_eq!(
+        av2_lossless_inter_profile(&layout, geometry, invalid, input),
+        None
+    );
+    assert_eq!(FullMotion.trial_order(false), ResidualFirst);
+    assert_eq!(FullMotion.trial_order(true), ResidualFirstBoundedIntra);
+}
