@@ -4206,7 +4206,27 @@ fn vvc_lossy_predictive_mixed_frame_uses_rd_gated_ctu_skip() {
         width: 128,
         height: 64,
     };
-    let input = yuv420p8_two_frame_right_half_repeated(geometry.width, geometry.height);
+    let planes = [(128, 64), (64, 32), (64, 32)];
+    // This texture is also used in the independent stock VTM CTU proof.
+    let mut input = Vec::new();
+    for phase in [0, 90] {
+        for (plane, (width, height)) in planes.into_iter().enumerate() {
+            for y in 0..height {
+                for x in 0..width {
+                    let sample = if x < width / 2 {
+                        16 + plane as u8 * 32 + phase
+                    } else {
+                        let seed = (x as u32)
+                            .wrapping_mul(0x045d_9f3b)
+                            .wrapping_add((y as u32).wrapping_mul(0x119d_e1f3))
+                            .wrapping_add(plane as u32 * 193);
+                        (seed ^ (seed >> 16)) as u8
+                    };
+                    input.push(sample);
+                }
+            }
+        }
+    }
     let base = vvc_yuv_encode_artifacts_from_input_with_options(
         &input,
         VvcEncodeParams { frames: 2 },
@@ -4214,6 +4234,7 @@ fn vvc_lossy_predictive_mixed_frame_uses_rd_gated_ctu_skip() {
         PixelFormat::Yuv420p8,
         VvcEncodeOptions {
             qp: Some(19),
+            fast_search: VvcFastSearch::LosslessSpeed,
             gop: crate::settings::GopMode::IntraOnly,
             ..VvcEncodeOptions::default()
         },
@@ -4226,15 +4247,13 @@ fn vvc_lossy_predictive_mixed_frame_uses_rd_gated_ctu_skip() {
         PixelFormat::Yuv420p8,
         VvcEncodeOptions {
             qp: Some(19),
+            fast_search: VvcFastSearch::LosslessSpeed,
             gop: crate::settings::GopMode::Infinite,
             ..VvcEncodeOptions::default()
         },
     )
     .expect("predictive VVC encode should succeed");
 
-    assert_eq!(predictive.reconstruction.len(), base.reconstruction.len());
-    assert!(!base.bitstream.is_empty());
-    assert!(!predictive.bitstream.is_empty());
     let predictive_nals = parse_annex_b_nal_units(&predictive.bitstream).unwrap();
     assert_eq!(
         predictive_nals
@@ -4252,6 +4271,50 @@ fn vvc_lossy_predictive_mixed_frame_uses_rd_gated_ctu_skip() {
         0,
         "mixed lossy predictive frames should carry slice state in the single trailing slice"
     );
+
+    let base_nals = parse_annex_b_nal_units(&base.bitstream).unwrap();
+    assert_eq!(
+        base_nals
+            .iter()
+            .filter_map(|info| {
+                (info.nal_unit_type <= VvcNalUnitType::Cra as u8).then_some(info.nal_unit_type)
+            })
+            .collect::<Vec<_>>(),
+        [VvcNalUnitType::IdrNLp as u8, VvcNalUnitType::Cra as u8],
+        "the intra-only control should encode an IDR followed by a CRA picture"
+    );
+
+    let frame_bytes = Picture::expected_len(geometry.width, geometry.height, PixelFormat::Yuv420p8);
+    assert_eq!(predictive.reconstruction.len(), 2 * frame_bytes);
+    assert_eq!(base.reconstruction.len(), 2 * frame_bytes);
+    let (first, second) = predictive.reconstruction.split_at(frame_bytes);
+    let (intra_first, intra_second) = base.reconstruction.split_at(frame_bytes);
+    let mut offset = 0;
+    for (plane, (width, height)) in planes.into_iter().enumerate() {
+        let mut left_changed = false;
+        let mut intra_right_changed = false;
+        for row in 0..height {
+            let start = offset + row * width;
+            let middle = start + width / 2;
+            let end = start + width;
+            left_changed |= first[start..middle] != second[start..middle];
+            intra_right_changed |= intra_first[middle..end] != intra_second[middle..end];
+            assert_eq!(
+                first[middle..end],
+                second[middle..end],
+                "predictive right CTU must copy prior reconstructed samples in plane {plane}, row {row}"
+            );
+        }
+        assert!(
+            left_changed,
+            "predictive left CTU must update plane {plane}"
+        );
+        assert!(
+            intra_right_changed,
+            "intra-only right CTU control must change reconstructed plane {plane}"
+        );
+        offset += width * height;
+    }
 }
 
 #[test]
