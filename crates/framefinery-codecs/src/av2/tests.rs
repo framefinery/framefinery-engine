@@ -986,6 +986,35 @@ fn av2_two_column_wide_tiles_admit_aligned_and_padded_yuv420_inter() {
 }
 
 #[test]
+fn av2_wide_one_column_two_row_planar_lossless_uses_inter() {
+    let pixel_format = "yuv422p10le".parse().unwrap();
+    let format = Av2StreamFormat::from_pixel_format(pixel_format).unwrap();
+    let visible = Av2VideoGeometry {
+        width: 518,
+        height: 1080,
+    };
+    let coded = visible.coded();
+    let layout = Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(coded);
+    assert_eq!((layout.cols, layout.rows), (1, 2));
+    assert!(layout.has_lossless_regular_inter_wide_tile());
+
+    let reference = vec![0; Picture::expected_len(coded.width, coded.height, pixel_format)];
+    let mut changed = reference.clone();
+    changed[2 * (8 * coded.width + 8)] = 128;
+    let (_, reconstructed) =
+        av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_frame(
+            visible,
+            format,
+            pixel_format,
+            &changed,
+            &reference,
+            1,
+        )
+        .expect("wide one-column two-row planar frame should use colocated inter");
+    assert_eq!(reconstructed, changed);
+}
+
+#[test]
 fn av2_padded_lossless_inter_follows_planar_tile_layout() {
     let yuv420p10le: PixelFormat = "yuv420p10le".parse().unwrap();
     let yuv422p10le: PixelFormat = "yuv422p10le".parse().unwrap();

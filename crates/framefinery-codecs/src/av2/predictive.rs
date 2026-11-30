@@ -263,12 +263,17 @@ fn av2_lossless_subsampled_regular_inter_tiles_bitstream_and_reconstruction_for_
         }
         _ => false,
     };
-    let padded_planar_layout = !input_format.is_rgb() && narrow_four_columns;
+    // The one-column layout is selected below the two-column transition.
+    // Wide planar two-row tiles use only the colocated writer.
+    let one_column_wide_planar =
+        tile_layout.cols == 1 && tile_layout.rows == 2 && wide_tile && !input_format.is_rgb();
+    let padded_planar_layout =
+        one_column_wide_planar || (!input_format.is_rgb() && narrow_four_columns);
     let padded_wide_planar_layout = !input_format.is_rgb()
         && two_column_wide
         && tile_layout.regions[0].width != tile_layout.regions[1].width
         && tile_layout.regions.iter().all(|tile| tile.width <= 576);
-    let eligible = colocated_layout
+    let eligible = (colocated_layout || one_column_wide_planar)
         && (visible_geometry.is_coded() || padded_planar_layout || padded_wide_planar_layout)
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
