@@ -1033,8 +1033,8 @@ fn av2_padded_lossless_inter_follows_planar_tile_layout() {
         (1150, yuv420p10le, (2, true), false),
         (1158, yuv444p10le, (2, true), false),
         (2054, PixelFormat::Yuv422p8, (4, true), false),
-        (1918, PixelFormat::Gbrp8, (4, false), false),
-        (1918, PixelFormat::Rgb24, (4, false), false),
+        (1918, PixelFormat::Gbrp8, (4, false), true),
+        (1918, PixelFormat::Rgb24, (4, false), true),
     ] {
         let visible = Av2VideoGeometry { width, height: 62 };
         let coded = visible.coded();
@@ -2371,8 +2371,8 @@ fn supported_black_444_geometries() -> Vec<Av2VideoGeometry> {
 }
 
 #[test]
-fn av2_rgb_identity_four_columns_admit_only_uncropped_lossless_inter() {
-    for width in [1920, 2560, 2558] {
+fn av2_rgb_identity_four_columns_admit_bounded_padded_colocated_inter() {
+    for width in [1920, 2560, 2558, 2566] {
         let geometry = Av2VideoGeometry { width, height: 72 };
         let layout =
             Av2TileLayout::lossless_subsampled_regular_inter_for_geometry(geometry.coded());
@@ -2439,7 +2439,7 @@ fn av2_rgb_identity_four_columns_admit_only_uncropped_lossless_inter() {
             }
             assert_eq!(
                 inter,
-                width != 2558,
+                width != 2566,
                 "regular inter policy for {format:?} at width {width}"
             );
             streams.push(output);
@@ -2640,7 +2640,21 @@ fn av2_lossless_inter_profile_preserves_layout_boundaries() {
             (4, 2),
             Some(Colocated(ResidualFirst)),
         ),
-        (1918, 1078, "rgb24", (4, 2), None),
+        (
+            1918,
+            1078,
+            "rgb24",
+            (4, 2),
+            Some(Colocated(ResidualFirstBoundedIntra)),
+        ),
+        (
+            2558,
+            1438,
+            "gbrp8",
+            (4, 2),
+            Some(Colocated(ResidualFirstBoundedIntra)),
+        ),
+        (2566, 1078, "rgb24", (4, 2), None),
         (2560, 1080, "rgb24", (4, 2), Some(FullMotion)),
         (2568, 1080, "rgb24", (4, 2), Some(Colocated(ResidualFirst))),
         (2568, 1080, "yuv444p10le", (4, 2), None),

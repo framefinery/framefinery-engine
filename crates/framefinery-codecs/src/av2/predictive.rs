@@ -277,8 +277,14 @@ fn av2_lossless_inter_profile(
         && two_column_wide
         && tile_layout.regions[0].width != tile_layout.regions[1].width
         && tile_layout.regions.iter().all(|tile| tile.width <= 576);
+    let full_motion_rgb = rgb_identity
+        && tile_layout.cols == 4
+        && tile_layout.regions.iter().all(|tile| tile.width <= 640);
+    // Coded tile coordinates are unchanged by the visible crop. Reuse
+    // the colocated writer when the same bounded RGB layout is padded.
+    let padded_colocated = !aligned && full_motion_rgb;
     let eligible = (colocated_layout || one_column_wide_planar)
-        && (aligned || padded_planar_layout || padded_wide_planar_layout)
+        && (aligned || padded_planar_layout || padded_wide_planar_layout || padded_colocated)
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
     if !eligible {
@@ -293,19 +299,17 @@ fn av2_lossless_inter_profile(
     let full_motion_422 = stream_format.chroma_format == Av2ChromaFormat::Yuv422
         && input_format == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth)
         && narrow_four_columns;
-    let full_motion_rgb = rgb_identity
-        && tile_layout.cols == 4
-        && tile_layout.regions.iter().all(|tile| tile.width <= 640);
     let full_motion = aligned && (full_motion_420 || full_motion_422 || full_motion_rgb);
     if full_motion {
         Some(Av2LosslessInterProfile::FullMotion)
     } else {
-        let order =
-            if input_format == PixelFormat::Yuv420p8 && padded_wide_planar_layout && !aligned {
-                Av2LosslessInterTrialOrder::IntraFirstBoundedResidual
-            } else {
-                Av2LosslessInterTrialOrder::ResidualFirst
-            };
+        let order = if padded_colocated {
+            Av2LosslessInterTrialOrder::ResidualFirstBoundedIntra
+        } else if input_format == PixelFormat::Yuv420p8 && padded_wide_planar_layout && !aligned {
+            Av2LosslessInterTrialOrder::IntraFirstBoundedResidual
+        } else {
+            Av2LosslessInterTrialOrder::ResidualFirst
+        };
         Some(Av2LosslessInterProfile::Colocated(order))
     }
 }
