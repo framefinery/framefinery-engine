@@ -108,6 +108,46 @@ prospectively and archive earlier policies and verdicts. Acquisition that
 started before a policy became effective cannot qualify under that policy.
 
 
+## Prospective screenshot inputs and acquisition
+
+A new protected policy pins an independently approved `screenshot_roster`
+document by `path` and `sha256`. Supply the authentic screenshot manifests
+and original referenced assets before approving the roster. Its schema has
+`version: 1` and a `sets` object keyed by the three exact screenshot set
+names. Each entry has a `manifest` with relative `path`, `bytes` and `sha256`,
+and a `sources` object. An effective manifest path is either the set's CSV name
+or that name under `local/`. A source key is the path as declared by the
+manifest. Its value pins the canonical absolute `path`, `bytes` and `sha256`.
+Generated rows use the reviewed deterministic generator and their exact recipe
+in the pinned manifest. A generated-only set has an empty `sources` object.
+
+Use the reviewer-managed acquisition action of the protected campaign launcher.
+It supplies the active policy index and verifier pins to `--acquire`. Provide
+an independently pinned prospective authority containing `candidate_repo`, `policy`, `preapproval`,
+`prerelease_args`, and `acquisition`. The last object supplies the dedicated
+unprivileged `worker` account and a new protected `receipt` filename. Supply
+absolute paths and the exact approved run name in the prerelease arguments.
+Grant the protected launcher only the privilege needed to start this worker.
+The worker must be able to read the approved checkout, executable, fixture
+assets and stock decoders, and write its normal acquisition outputs. The
+reviewer protects the checkout's root, executable, Python scripts and
+decoder manifests from worker edits as well. The acquisition still relies on
+reviewing the pinned candidate and the normal validation program. The effective set directory,
+its local overlay if present, and the resolved manifests and source files must
+be reviewer- or root-owned, with protected ancestors and no group or other
+write access. The worker opens those reviewed inputs directly.
+
+The launcher checks the effective manifest overlay and source bytes before
+creating a protected start record. It runs the ordinary prerelease command
+as the named worker. Success rechecks the screenshot input pins and binds the
+completed live receipt to the protected acquisition. The final verdict
+authority repeats the same acquisition fields and adds the measured campaign
+and promotion receipt. Issue and consume require the same completed
+acquisition and recheck the effective manifests and sources. Earlier
+verdicts remain bound to their own archived verifier and authority. A normal
+unprotected run and report regeneration do not confer protected authority.
+
+
 ## Full AOM evidence
 
 A protected policy includes a pinned `aom_roster` object with `path` and

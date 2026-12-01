@@ -50,7 +50,7 @@ class RunRecord:
     seconds: float
 
 
-def main(argv=None, *, reviewer=None) -> int:
+def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ff", type=Path, default=REPO_ROOT / "ff")
     parser.add_argument("--aomctc-root", default=os.environ.get("AOMCTC_ROOT", ""))
@@ -75,6 +75,11 @@ def main(argv=None, *, reviewer=None) -> int:
     parser.add_argument("--qualified-campaign", type=Path,
                         help="check a completed live receipt against an independently pinned campaign")
     parser.add_argument("--campaign-sha256", help="SHA-256 received independently from the reviewer")
+    return parser
+
+
+def main(argv=None, *, reviewer=None) -> int:
+    parser = argument_parser()
     args = parser.parse_args(argv)
     if bool(args.qualified_campaign) != bool(args.campaign_sha256):
         parser.error("--qualified-campaign and --campaign-sha256 are required together")

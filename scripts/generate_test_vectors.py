@@ -145,21 +145,20 @@ def write_vector_file(vector: TestVector, sources: dict[str, TestVectorSource], 
         path.write_bytes(generate_yuv(vector, sources))
 
 
+def manifest_paths(set_dir: Path):
+    yield from sorted(set_dir.glob("*.csv"))
+    yield from sorted((set_dir / LOCAL_SET_DIR).glob("*.csv"))
+
+
 def vector_sets(set_dir: Path = DEFAULT_SET_DIR) -> dict[str, TestVectorSet]:
     sets: dict[str, TestVectorSet] = {}
-    if not set_dir.exists():
-        return sets
-    paths = sorted(set_dir.glob("*.csv"))
-    local_dir = set_dir / LOCAL_SET_DIR
-    if local_dir.exists():
-        paths.extend(sorted(local_dir.glob("*.csv")))
-    for path in paths:
+    for path in manifest_paths(set_dir):
         loaded = load_vector_set(path)
         sets[loaded.name] = loaded
     return sets
 
 
-def load_vector_set(path: Path) -> TestVectorSet:
+def load_vector_set(path: Path, *, repo_root: Path = REPO_ROOT) -> TestVectorSet:
     description = ""
     sources: dict[str, TestVectorSource] = {}
     rows: list[str] = []
@@ -182,7 +181,7 @@ def load_vector_set(path: Path) -> TestVectorSet:
 
     reader = csv.DictReader(rows)
     validate_manifest_columns(reader.fieldnames, path)
-    vectors = [parse_vector(row, path) for row in reader]
+    vectors = [parse_vector(row, path, repo_root=repo_root) for row in reader]
     if not vectors:
         raise ValueError(f"test vector manifest has no vectors: {path}")
 
@@ -264,7 +263,7 @@ def parse_key_value_fields(value: str) -> dict[str, str]:
     return out
 
 
-def parse_vector(row: dict[str, str], path: Path) -> TestVector:
+def parse_vector(row: dict[str, str], path: Path, *, repo_root: Path = REPO_ROOT) -> TestVector:
     context = f"{path}:{row.get('name', '').strip() or '<unnamed>'}"
     name = required_field(row, "name", context)
     pattern = required_field(row, "pattern", context)
@@ -282,7 +281,7 @@ def parse_vector(row: dict[str, str], path: Path) -> TestVector:
         and source_path.suffix.lower() == ".y4m"
         and (width is None or height is None or fmt is None or fps is None)
     ):
-        y4m_metadata = read_y4m_metadata(source_path, name)
+        y4m_metadata = read_y4m_metadata(source_path, name, repo_root=repo_root)
 
     if y4m_metadata is not None:
         if width is not None and width != y4m_metadata.width:
@@ -425,7 +424,7 @@ def parse_optional_path(value: str | None) -> Path | None:
     return Path(stripped)
 
 
-def resolve_manifest_path(path: Path, context: str) -> Path:
+def resolve_manifest_path(path: Path, context: str, *, repo_root: Path = REPO_ROOT) -> Path:
     raw = str(path)
 
     def replace_env(match: re.Match[str]) -> str:
@@ -444,7 +443,7 @@ def resolve_manifest_path(path: Path, context: str) -> Path:
     resolved = Path(expanded)
     if resolved.is_absolute():
         return resolved
-    return (REPO_ROOT / resolved).resolve(strict=False)
+    return (repo_root / resolved).resolve(strict=False)
 
 
 def is_persistent_generated_source_path(path: Path) -> bool:
@@ -495,8 +494,8 @@ def fps_matches(declared: str, actual: str) -> bool:
     return abs(declared_fraction - actual_fraction) <= Fraction(1, 100)
 
 
-def read_y4m_metadata(path: Path, context: str) -> Y4mMetadata:
-    path = resolve_manifest_path(path, context)
+def read_y4m_metadata(path: Path, context: str, *, repo_root: Path = REPO_ROOT) -> Y4mMetadata:
+    path = resolve_manifest_path(path, context, repo_root=repo_root)
     if not path.exists():
         raise ValueError(f"{context} source file does not exist: {path}")
     with path.open("rb") as source:

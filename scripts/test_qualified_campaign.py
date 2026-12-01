@@ -19,6 +19,7 @@ import prerelease_validation as pre
 import qualified_campaign as campaign
 import release_score as score
 import review_release_campaign as review
+import screenshot_release_evidence as screenshots
 
 
 def sha(path):
@@ -50,12 +51,19 @@ class QualifiedCampaignTest(unittest.TestCase):
                  "commit", "-qm", "synthetic candidate")
 
         self.sets = self.root / "sets"
-        self.sets.mkdir()
+        self.sets.mkdir(mode=0o700)
         key = "release-six-vectors-full"
         columns = "name,width,height,frames,format,pattern,fps,lossless,codecs\n"
         lines = [f"{name},{w},{h},{n},{fmt},black,{fps},true,av2|vvc\n"
                  for name, (w, h, n, fmt, fps) in campaign.SCREEN.items()]
         (self.sets / f"{key}.csv").write_text(columns + "".join(lines))
+        self.screenshot_sets = {}
+        for name in pre.GEOMETRY_SWEEP_SETS:
+            path = self.sets / f"{name}.csv"
+            path.write_text(columns + "generated,16,16,1,yuv420p8,black,30,true,av2|vvc\n")
+            path.chmod(0o600)
+            self.screenshot_sets[name] = {
+                "manifest": {"path":path.name, "bytes":path.stat().st_size, "sha256":sha(path)}, "sources":{}}
         self.aom_manifest = self.sets / "release-aomctc.csv"
         shutil.copyfile(Path(pre.__file__).resolve().parents[1] / aom.MANIFEST, self.aom_manifest)
         self.aom_cases = []
@@ -283,7 +291,9 @@ class QualifiedCampaignTest(unittest.TestCase):
         roster = installation / "aom-roster.json"
         roster_sha = write(roster, dict(pins={"ORIGINAL.csv": sha(self.aom_manifest)},
                                       settings=self.aom_settings, cases=self.aom_cases))
-        definition = dict(aom_roster=dict(path=roster.name, sha256=roster_sha), version=1, active_from="2020-01-01T00:00:00Z",
+        screenshot_roster = installation / "screenshots.json"
+        screenshot_sha = write(screenshot_roster, {"version":1,"sets":self.screenshot_sets})
+        definition = dict(screenshot_roster=dict(path=screenshot_roster.name,sha256=screenshot_sha), aom_roster=dict(path=roster.name, sha256=roster_sha), version=1, active_from="2020-01-01T00:00:00Z",
                           policy_conditions_sha256=result["policy_conditions_sha256"])
         policy_sha = write(policy, definition)
         if future_policy:
@@ -309,16 +319,191 @@ class QualifiedCampaignTest(unittest.TestCase):
         authority_sha = write(self.authority, dict(candidate_repo=str(self.repo),
             campaign=dict(path=protected_contract.name, sha256=sha(protected_contract)),
             policy=dict(path=policy.name, sha256=policy_sha), preapproval=dict(path=start.name, sha256=start_sha),
-            prerelease_args=self.argv, promotion_receipt=self.promotion.name))
+            prerelease_args=self.argv, promotion_receipt=self.promotion.name,
+            acquisition={"worker":"unused-in-receipt-test","receipt":"acquisition.json"}))
         for item in installation.rglob("*"):
             item.chmod(0o700 if item.is_dir() else 0o600)
         installation.chmod(0o700)
         self.reviewer_command = [sys.executable, "-I", str(installation / "scripts/review_release_campaign.py"),
             "--verifier-manifest", str(manifest), "--verifier-sha256", sha(manifest),
             "--authority", str(self.authority), "--authority-sha256", authority_sha]
+        self.bind_acquisition_fixture()
+
+    def bind_acquisition_fixture(self):
+        # Receipt-verification tests supply an independently constructed completed fixture.
+        # The separate launcher tests exercise create-once acquisition and handoff.
+        installation = self.authority.parent
+        authority = json.loads(self.authority.read_bytes())
+        policy = json.loads((installation/authority["policy"]["path"]).read_bytes())
+        started = installation/"acquisition.json.started"
+        scope = {name:authority[name] for name in ("candidate_repo","policy","preapproval","prerelease_args","acquisition")}
+        binding = dict(acquisition_scope_sha256=score.canonical_digest(scope),
+                       verifier_sha256=sha(installation/"VERIFIER.sha256"),
+                       preapproval_sha256=authority["preapproval"]["sha256"],
+                       roster_sha256=policy["screenshot_roster"]["sha256"],run_name=self.run_name,
+                       effective_sets=self.screenshot_sets)
+        write(started,binding | {"started_at":"2024-01-01T00:00:00Z",
+                    "active_registry_sha256":"b"*64,"policy_index_sha256":"c"*64})
+        started.chmod(0o600)
+        write(installation/"acquisition.json",binding | {
+            "start_sha256":sha(started),"live_receipt_sha256":sha(self.receipt),
+            "completed_at":"2024-01-01T00:10:00Z"})
+        (installation/"acquisition.json").chmod(0o600)
 
     def official(self, *flags):
         return subprocess.run([*self.reviewer_command, *flags], env=os.environ | self.env, capture_output=True, text=True)
+
+    def test_new_protected_acquire_holds_without_screenshot_authority(self):
+        self.install_reviewer()
+        authority = json.loads(self.authority.read_bytes())
+        policy_path = self.authority.parent / authority["policy"]["path"]
+        policy = json.loads(policy_path.read_bytes())
+        del policy["screenshot_roster"]
+        authority["policy"]["sha256"] = write(policy_path, policy)
+        start_path = self.authority.parent / authority["preapproval"]["path"]
+        approval = json.loads(start_path.read_bytes())
+        approval["policy_sha256"] = authority["policy"]["sha256"]
+        authority["preapproval"]["sha256"] = write(start_path, approval)
+        del authority["acquisition"]
+        self.reviewer_command[-1] = write(self.authority, authority)
+        status = self.official()
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("require an authentic screenshot roster", status.stderr)
+        self.assertFalse(self.promotion.exists())
+
+    def test_live_shadow_or_changed_screenshot_inputs_hold_issue_and_consume(self):
+        self.install_reviewer()
+        issued = self.official()
+        self.assertEqual(issued.returncode, 0, issued.stderr)
+        name = pre.GEOMETRY_SWEEP_SETS[0]
+        original = self.sets / f"{name}.csv"
+        local = self.sets / "local"
+        local.mkdir(mode=0o700)
+        shadow = local / original.name
+        shutil.copyfile(original, shadow)
+        for flags in ((), ("--consume",)):
+            with self.subTest(flags=flags):
+                status = self.official(*flags)
+                self.assertEqual(status.returncode, 1)
+                self.assertIn("effective screenshot manifest differs", status.stderr)
+        shadow.unlink()
+        original.write_bytes(original.read_bytes().replace(b"black",b"checker"))
+        status = self.official("--consume")
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("screenshot manifest bytes differ",status.stderr)
+
+    def test_acquire_orders_protected_start_before_unprivileged_handoff(self):
+        self.install_reviewer()
+        installation = self.authority.parent
+        authority = json.loads(self.authority.read_bytes())
+        self.repo.chmod(0o755)
+        (self.repo/"scripts").chmod(0o755)
+        for path in (self.repo/"scripts").glob("*.py"):
+            path.chmod(0o644)
+        (self.repo/"verification/reference_codecs").mkdir(parents=True,mode=0o755)
+        (self.repo/"verification").chmod(0o755)
+        self.ff.chmod(0o644)
+        authority["acquisition"]["worker"] = "synthetic-unprivileged-worker"
+        self.reviewer_command[-1] = write(self.authority, authority)
+        prospective = self.authority.with_name("prospective.json")
+        prospective_hash = write(prospective, {
+            key:value for key,value in authority.items() if key not in ("campaign","promotion_receipt")
+        })
+        prospective.chmod(0o600)
+        policy = installation/authority["policy"]["path"]
+        entry = json.loads(policy.read_bytes())
+        index = self.root/"POLICIES.json"
+        index_sha = write(index,{"policies":[{"active_from":entry["active_from"],"sha256":sha(policy)}]})
+        index.chmod(0o600)
+        active = self.root/"ACTIVE-VERIFIER.json"
+        write(active,dict(installation=installation.name,policy_index_sha256=index_sha,
+                          verifier_manifest_sha256=sha(installation/"VERIFIER.sha256")))
+        active.chmod(0o600)
+        argv = [*self.reviewer_command[2:-3], str(prospective), "--authority-sha256", prospective_hash,
+                "--active-config",str(active),"--acquire"]
+        acquired = installation/"acquisition.json"
+        started = installation/"acquisition.json.started"
+        acquired.unlink()
+        started.unlink()
+        completed_fixture = self.root/"completed-fixture"
+        self.run.rename(completed_fixture)
+        calls = []
+        real_run = subprocess.run
+
+        def handoff(argv, *args, **kwargs):
+            if argv[0] != "/usr/bin/sudo":
+                return real_run(argv, *args, **kwargs)
+            self.assertEqual(argv[:6],
+                ["/usr/bin/sudo","-n","-u","synthetic-unprivileged-worker","--","/usr/bin/env"])
+            self.assertIn(str(self.repo/"scripts/prerelease_validation.py"),argv)
+            self.assertEqual(kwargs["cwd"],self.repo)
+            self.assertTrue(started.is_file())
+            self.assertFalse(acquired.exists())
+            completed_fixture.rename(self.run)
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv,0)
+
+        worker = argparse.Namespace(pw_name="synthetic-unprivileged-worker",pw_uid=os.geteuid()+1,
+                                    pw_dir=str(self.root))
+        with (
+            patch.object(review,"__file__",str(installation/"scripts/review_release_campaign.py")),
+            patch.object(review.pwd,"getpwnam",return_value=worker),
+            patch.object(review.subprocess,"run",side_effect=handoff),
+            patch.object(sys,"argv",argv),
+            patch.dict(os.environ,self.env),
+        ):
+            valid_index = index.read_bytes()
+            valid_active = active.read_bytes()
+            newer = {"active_from":"2021-02-01T00:00:00Z","sha256":"0"*64}
+            index_sha = write(index,{"policies":[*json.loads(valid_index)["policies"],newer]})
+            write(active,json.loads(valid_active) | {"policy_index_sha256": index_sha})
+            error=io.StringIO()
+            with redirect_stderr(error), self.assertRaises(SystemExit) as held:
+                review.main()
+            self.assertEqual(held.exception.code,1)
+            self.assertIn("applicable active registry entry",error.getvalue())
+            self.assertFalse(started.exists())
+            self.assertFalse(calls)
+            index.write_bytes(valid_index)
+            active.write_bytes(valid_active)
+            real_verify = screenshots.verify
+
+            def verify_then_activate(*args):
+                pins = real_verify(*args)
+                index_sha = write(index,{"policies":[*json.loads(valid_index)["policies"],newer]})
+                write(active,json.loads(valid_active) | {"policy_index_sha256":index_sha})
+                return pins
+
+            error = io.StringIO()
+            with patch.object(screenshots,"verify",side_effect=verify_then_activate):
+                with redirect_stderr(error), self.assertRaises(SystemExit) as held:
+                    review.main()
+            self.assertEqual(held.exception.code,1)
+            self.assertIn("applicable active registry entry",error.getvalue())
+            self.assertFalse(started.exists())
+            self.assertFalse(calls)
+            index.write_bytes(valid_index)
+            active.write_bytes(valid_active)
+            self.assertEqual(review.main(),0)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(json.loads(acquired.read_text())["live_receipt_sha256"],sha(self.receipt))
+        verdict=self.official()
+        self.assertEqual(verdict.returncode,0,verdict.stderr)
+
+    def test_new_issue_requires_exact_protected_completed_launch(self):
+        self.install_reviewer()
+        acquisition = self.authority.parent / "acquisition.json"
+        original = acquisition.read_bytes()
+        acquisition.unlink()
+        status = self.official()
+        self.assertEqual(status.returncode, 1)
+        self.assertIn(acquisition.name,status.stderr)
+        acquisition.write_bytes(original)
+        acquisition.chmod(0o600)
+        self.receipt.write_bytes(self.receipt.read_bytes()+b" ")
+        status = self.official()
+        self.assertEqual(status.returncode, 1)
+        self.assertIn("completion differs from live screenshot inputs",status.stderr)
 
     def test_protected_positive_and_create_once(self):
         self.install_reviewer()
@@ -347,6 +532,7 @@ class QualifiedCampaignTest(unittest.TestCase):
         with patch.dict(os.environ, self.env):
             self.identity = pre.evidence_identity(self.evidence_args)
         forged = self.seal()
+        self.bind_acquisition_fixture()
         claimed = subprocess.check_output([sys.executable, str(candidate_checker)], text=True).strip()
         self.assertEqual(claimed, "qualified-for-promotion")
         (self.repo / "promotion.json").write_text(json.dumps(
@@ -373,6 +559,7 @@ class QualifiedCampaignTest(unittest.TestCase):
             shutil.copyfile(file, self.authority.parent / file.name)
         authority["campaign"]["sha256"] = sha(self.contract)
         self.reviewer_command[-1] = write(self.authority, authority)
+        self.bind_acquisition_fixture()
         result = self.official()
         self.assertEqual(result.returncode, 1)
         self.assertIn("differ from the active protected policy", result.stderr)
@@ -440,7 +627,8 @@ class QualifiedCampaignTest(unittest.TestCase):
         self.install_reviewer()
         installation = self.authority.parent
         script = installation / "scripts/prerelease_validation.py"
-        script.write_text("def main(*args, **kwargs):\n    return 0\n")
+        with script.open("a") as stream:
+            stream.write("\ndef main(*args, **kwargs):\n    return 0\n")
         manifest = installation / "VERIFIER.sha256"
         original = manifest.read_text().splitlines()
         manifest.write_text("".join(
@@ -448,6 +636,7 @@ class QualifiedCampaignTest(unittest.TestCase):
             else line + "\n" for line in original
         ))
         self.reviewer_command[self.reviewer_command.index("--verifier-sha256") + 1] = sha(manifest)
+        self.bind_acquisition_fixture()
         for flags in ((), ("--consume",)):
             with self.subTest(flags=flags):
                 status = self.official(*flags)
@@ -499,6 +688,7 @@ class QualifiedCampaignTest(unittest.TestCase):
             shutil.copyfile(file, self.authority.parent / file.name)
         authority["campaign"]["sha256"] = sha(self.contract)
         self.reviewer_command[-1] = write(self.authority, authority)
+        self.bind_acquisition_fixture()
 
     def test_protected_aom_rejects_missing_narrowed_and_swapped_manifests(self):
         self.install_reviewer()
