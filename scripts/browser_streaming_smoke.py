@@ -15,10 +15,35 @@ import time
 from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
+CAPTURE_SIZE = 126
+
 CAPTURE_HOOK = r"""
 window.events = [];
 window.failSend = false;
 window.abortSocketClosed = false;
+window.sampledRgba = [];
+window.fixtureBlockedReads = 0;
+let capture;
+
+function paintFrame(phase) {
+  const { context, track } = capture;
+  context.fillStyle = "#23658a";
+  context.fillRect(0, 0, 128, 128);
+  context.fillStyle = "#d12847";
+  context.fillRect(13 + 16 * phase, 17, 49, 59);
+  context.fillStyle = "#28cb75";
+  context.fillRect(76, 74 - 12 * phase, 38, 27);
+  track.requestFrame();
+}
+
+const getImageData = CanvasRenderingContext2D.prototype.getImageData;
+CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+  const image = getImageData.apply(this, args);
+  if (this.canvas.id === "preview" && !window.failSend) {
+    window.sampledRgba.push(Array.from(image.data));
+  }
+  return image;
+};
 let inputNumber = 0;
 Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", {
   value: async () => {
@@ -26,13 +51,54 @@ Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", {
     canvas.width = 128;
     canvas.height = 128;
     const context = canvas.getContext("2d");
-    context.fillStyle = "#23658a";
-    context.fillRect(0, 0, 128, 128);
-    const stream = canvas.captureStream(30);
-    window.captureCanvas = canvas;
+    const stream = canvas.captureStream(0);
+    capture = { context, stream, track: stream.getVideoTracks()[0], requestedSecond: false };
+    paintFrame(0);
     return stream;
   },
 });
+// Exercise the demo's own upload backpressure until the changed fixture
+// picture is actually presented. The demo still reads and sends its own bytes.
+const play = HTMLVideoElement.prototype.play;
+HTMLVideoElement.prototype.play = function (...args) {
+  if (this.srcObject === capture?.stream) capture.video = this;
+  return play.apply(this, args);
+};
+const bufferedAmount = Object.getOwnPropertyDescriptor(WebSocket.prototype, "bufferedAmount");
+Object.defineProperty(WebSocket.prototype, "bufferedAmount", {
+  ...bufferedAmount,
+  get() {
+    if (capture?.awaitingSecond) {
+      window.fixtureBlockedReads += 1;
+      return Number.MAX_SAFE_INTEGER;
+    }
+    return bufferedAmount.get.call(this);
+  },
+});
+
+function requestChangedFrame() {
+  const fixture = capture;
+  fixture.requestedSecond = true;
+  fixture.awaitingSecond = true;
+  const monitor = document.createElement("canvas");
+  monitor.width = 1;
+  monitor.height = 1;
+  const context = monitor.getContext("2d", { willReadFrequently: true });
+
+  function presented() {
+    // This point is red in the initial patch and blue in the changed one.
+    context.drawImage(fixture.video, 18, 20, 1, 1, 0, 0, 1, 1);
+    const [red, , blue] = context.getImageData(0, 0, 1, 1).data;
+    if (blue > red) {
+      fixture.awaitingSecond = false;
+    } else {
+      fixture.video.requestVideoFrameCallback(presented);
+    }
+  }
+  fixture.video.requestVideoFrameCallback(presented);
+  paintFrame(1);
+}
+
 const instantiate = WebAssembly.instantiate;
 WebAssembly.instantiate = async (...args) => {
   const result = await instantiate(...args);
@@ -42,6 +108,9 @@ WebAssembly.instantiate = async (...args) => {
     api[`ff_wasm_${name}`] = (...params) => {
       const value = native[`ff_wasm_${name}`](...params);
       const pending = native.ff_wasm_output_len();
+      if (name === "encode_frame" && value === 0 && !capture.requestedSecond) {
+        requestChangedFrame();
+      }
       window.events.push([name, value ?? null, pending]);
       return value;
     };
@@ -181,17 +250,20 @@ def main():
                 call(session+'/goog/cdp/execute', {'cmd':'Page.addScriptToEvaluateOnNewDocument',
                                                   'params':{'source':CAPTURE_HOOK}})
                 call(session+'/url', {'url':f'http://127.0.0.1:{http.server_port}/'})
-                def execute(script):
-                    return call(session+'/execute/sync', {'script':script,'args':[]})
+                def execute(script, *args):
+                    return call(session+'/execute/sync', {'script':script,'args':args})
                 def snapshot():
                     return execute("return {events, log: document.querySelector('#log').textContent};")
                 wait(lambda: 'loaded FrameFinery WASM' in snapshot()['log'])
                 execute("""
-                    for (const [id,value] of Object.entries({width:128,height:128,frames:2,fps:10,codec:'av2',mode:'lossless'})) {
+                    const [size] = arguments;
+                    const values = {width: size, height: size, frames: 2,
+                                    fps: 10, codec: 'av2', mode: 'lossless'};
+                    for (const [id,value] of Object.entries(values)) {
                         document.getElementById(id).value=value;
                     }
                     document.querySelector('#start').click();
-                """)
+                """, CAPTURE_SIZE)
                 wait(lambda: 'saved ' in snapshot()['log'])
                 first = snapshot()
                 assert [event[0] for event in first['events']] == [
@@ -206,7 +278,27 @@ def main():
                 with (packet/'BROWSER-DECODE.log').open('wb') as decode_log:
                     subprocess.run([avm,'--rawvideo','-o',decoded,captures[0]], check=True, timeout=30,
                                    stdout=decode_log,stderr=subprocess.STDOUT)
-                assert decoded.stat().st_size == 2*128*128*3
+                assert execute("return fixtureBlockedReads") > 0
+                rgba_frames = execute("return sampledRgba;")
+                assert len(rgba_frames) == 2
+                expected = []
+                for samples in rgba_frames:
+                    rgba = bytes(samples)
+                    assert len(rgba) == CAPTURE_SIZE * CAPTURE_SIZE * 4
+                    red, green, blue = rgba[0::4], rgba[1::4], rgba[2::4]
+                    assert red != green and green != blue and red != blue
+                    assert len(set(green)) > 1, "capture fixture lost its spatial pattern"
+                    expected.append(green + blue + red)
+                assert expected[0] != expected[1], "capture did not submit a changed picture"
+                (packet / "browser-input.gbr").write_bytes(b"".join(expected))
+                raw = decoded.read_bytes()
+                frame_bytes = CAPTURE_SIZE * CAPTURE_SIZE * 3
+                assert len(raw) == len(expected) * frame_bytes
+                for index, frame in enumerate(expected):
+                    start = index * frame_bytes
+                    assert raw[start:start + frame_bytes] == frame, (
+                        f"AVM reconstruction differs from observed browser input at frame {index}"
+                    )
                 execute("window.failSend = true; document.querySelector('#start').click();")
                 wait(lambda: 'injected second capture send failure' in snapshot()['log'])
                 final = snapshot()
@@ -220,7 +312,7 @@ def main():
                 sent_first = final['events'][len(first['events']) + 2][1]
                 assert partials[0].read_bytes() == captures[0].read_bytes()[:sent_first]
                 assert list((packet/'recordings').glob('*.obu'))==captures
-                print('Chromium demo: real capture hook, drain after sends, flush before finish, abort after send failure')
+                print('Chromium demo: stock-exact changed capture, send/drain/finish, abort after send failure')
             finally:
                 try:
                     if session:
