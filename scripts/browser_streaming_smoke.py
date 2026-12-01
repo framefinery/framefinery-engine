@@ -183,6 +183,26 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def validate_lossless_pixels(rgba_frames, raw, size, input_path):
+    require(len(rgba_frames) == 2, 'expected two observed browser frames')
+    expected = []
+    for samples in rgba_frames:
+        rgba = bytes(samples)
+        require(len(rgba) == size * size * 4, 'incorrect observed RGBA length')
+        red, green, blue = rgba[0::4], rgba[1::4], rgba[2::4]
+        require(red != green and green != blue and red != blue, 'capture fixture lost its color channels')
+        require(len(set(green)) > 1, "capture fixture lost its spatial pattern")
+        expected.append(green + blue + red)
+    require(expected[0] != expected[1], "capture did not submit a changed picture")
+    input_path.write_bytes(b"".join(expected))
+    frame_bytes = size * size * 3
+    require(len(raw) == len(expected) * frame_bytes, 'incorrect AVM reconstruction length')
+    for index, frame in enumerate(expected):
+        start = index * frame_bytes
+        require(raw[start:start + frame_bytes] == frame,
+                f"AVM reconstruction differs from observed browser input at frame {index}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("chromium", type=Path)
@@ -287,24 +307,8 @@ def main():
                                    stdout=decode_log,stderr=subprocess.STDOUT)
                 require(execute("return fixtureBlockedReads") > 0, "fixture did not exercise backpressure")
                 rgba_frames = execute("return sampledRgba;")
-                require(len(rgba_frames) == 2, 'expected two observed browser frames')
-                expected = []
-                for samples in rgba_frames:
-                    rgba = bytes(samples)
-                    require(len(rgba) == CAPTURE_SIZE * CAPTURE_SIZE * 4, 'incorrect observed RGBA length')
-                    red, green, blue = rgba[0::4], rgba[1::4], rgba[2::4]
-                    require(red != green and green != blue and red != blue, 'capture fixture lost its color channels')
-                    require(len(set(green)) > 1, "capture fixture lost its spatial pattern")
-                    expected.append(green + blue + red)
-                require(expected[0] != expected[1], "capture did not submit a changed picture")
-                (packet / "browser-input.gbr").write_bytes(b"".join(expected))
-                raw = decoded.read_bytes()
-                frame_bytes = CAPTURE_SIZE * CAPTURE_SIZE * 3
-                require(len(raw) == len(expected) * frame_bytes, 'incorrect AVM reconstruction length')
-                for index, frame in enumerate(expected):
-                    start = index * frame_bytes
-                    require(raw[start:start + frame_bytes] == frame,
-                            f"AVM reconstruction differs from observed browser input at frame {index}")
+                validate_lossless_pixels(rgba_frames, decoded.read_bytes(), CAPTURE_SIZE,
+                                         packet / "browser-input.gbr")
                 execute("window.failSend = true; document.querySelector('#start').click();")
                 wait(lambda: 'injected second capture send failure' in snapshot()['log'])
                 final = snapshot()
