@@ -27,6 +27,9 @@ class PrereleaseTests(unittest.TestCase):
         self.ff.write_text("test encoder identity")
         self.csv = self.root / "sample.csv"
         self.csv.write_text(CSV)
+        for name in (*prerelease.GEOMETRY_SWEEP_SETS,
+                     *(name for name, _ in prerelease.REGRESSION_SETS), "release-aomctc"):
+            (self.root / f"{name}.csv").write_text(CSV)
         self.out = self.root / "out"
         self.run_dir = self.out / "run"
         self.matrix_path = self.run_dir / "encode_matrix" / "run-six-vectors-full.json"
@@ -76,6 +79,35 @@ class PrereleaseTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()),
         ):
             return prerelease.main()
+
+    def test_live_reports_all_missing_sets_before_starting_jobs(self):
+        missing = (*prerelease.GEOMETRY_SWEEP_SETS, "custom-matrix")
+        for name in prerelease.GEOMETRY_SWEEP_SETS:
+            (self.root / f"{name}.csv").unlink()
+        args = self.args[1:]
+        args[args.index("--six-vector-set") + 1] = "custom-matrix"
+        error = io.StringIO()
+        with (
+            patch.dict(os.environ),
+            patch.object(prerelease, "run_logged") as run,
+            contextlib.redirect_stderr(error),
+        ):
+            self.assertEqual(prerelease.main(args), 2)
+            run.assert_not_called()
+        self.assertIn(", ".join(sorted(missing)), error.getvalue())
+        self.assertIn(str(self.root / "local"), error.getvalue())
+        self.assertFalse(self.run_dir.exists())
+
+    def test_live_resolves_required_manifests_from_local_overlay(self):
+        name = prerelease.GEOMETRY_SWEEP_SETS[0]
+        local = self.root / "local"
+        local.mkdir()
+        path = local / f"{name}.csv"
+        (self.root / path.name).rename(path)
+        self.assertEqual(self.run_main(), 0)
+        identity = json.loads(self.receipt.read_text())["identity"]
+        self.assertIn(str(path), identity["files"])
+        self.assertEqual(self.run_main("--report-only"), 0)
 
     def test_manufactured_markdown_and_ok_line_cannot_regenerate(self):
         self.log.parent.mkdir(parents=True)

@@ -159,6 +159,21 @@ def main(argv=None, *, reviewer=None) -> int:
         return 0
 
     try:
+        manifests = benchmark_encode_matrix.generate_test_vectors
+        missing = required_set_names(args) - manifests.vector_sets(args.set_dir).keys()
+    except (OSError, ValueError) as error:
+        print(f"error: cannot load pre-release test vector sets: {error}", file=sys.stderr)
+        return 2
+    if missing:
+        print(
+            f"error: missing required pre-release test vector sets: {', '.join(sorted(missing))}. "
+            f"Supply their original CSV manifests in {args.set_dir} or "
+            f"{args.set_dir / manifests.LOCAL_SET_DIR}.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
         run_dir.mkdir(parents=True)
         run_log_dir.mkdir()
         matrix_out_dir.mkdir()
@@ -423,9 +438,13 @@ def write_report(
     return report
 
 
+def required_set_names(args: argparse.Namespace) -> set[str]:
+    return {*GEOMETRY_SWEEP_SETS, *(name for name, _ in REGRESSION_SETS),
+            "release-aomctc", args.six_vector_set}
+
+
 def evidence_identity(args: argparse.Namespace) -> dict:
-    set_names = {*GEOMETRY_SWEEP_SETS, *(name for name, _ in REGRESSION_SETS),
-                 "release-aomctc", args.six_vector_set}
+    set_names = required_set_names(args)
     manifests = benchmark_encode_matrix.generate_test_vectors
     evidence_root = getattr(args, "evidence_root", REPO_ROOT)
     files = [args.ff, *(evidence_root / "scripts" / name for name in

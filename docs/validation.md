@@ -479,7 +479,13 @@ make pre-release-validation AOMCTC_ROOT=/path/to/aomctc
 That target uses predictive GOP (`gop=-1`) for AV2 and VVC, required reference
 decoding by default, the full geometry sweep, unusual geometry,
 `regression`, `multictu-regression`, the full AOM CTC A5/B2 streams, and the
-full six-vector screen-content matrix. It cleans successful encoded streams,
+full six-vector screen-content matrix. Supply the original
+`screenshot-sweep-444.csv`, `screenshot-sweep-444-10bit.csv`, and
+`screenshot-sweep-420-10bit-canary.csv` manifests and any source assets they
+reference. The manifest directory is `verification/test_vector_sets/` by
+default, with local manifests accepted under its `local/` subdirectory.
+A live run reports all missing required set names before starting encodes.
+It cleans successful encoded streams,
 reconstruction outputs, and generated raw source vectors, while leaving logs and
 the combined Markdown checkpoint under
 `verification/generated/pre_release_validation/<run>/pre-release-validation.md`.
