@@ -178,6 +178,11 @@ def interrupt(signum, _frame):
     raise SystemExit(128 + signum)
 
 
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("chromium", type=Path)
@@ -266,52 +271,56 @@ def main():
                 """, CAPTURE_SIZE)
                 wait(lambda: 'saved ' in snapshot()['log'])
                 first = snapshot()
-                assert [event[0] for event in first['events']] == [
+                require([event[0] for event in first['events']] == [
                     'configure','encode_frame','send','drain_output','encode_frame','send',
-                    'drain_output','flush','finish','abort'], first
+                    'drain_output','flush','finish','abort'], f"unexpected capture events: {first}")
                 bytes_sent = sum(e[1] for e in first['events'] if e[0]=='send')
-                assert first['events'][-2] == ['finish',2,bytes_sent]
-                assert all(e[2]==0 for e in first['events'] if e[0] in ('drain_output','abort'))
+                require(first['events'][-2] == ['finish',2,bytes_sent], 'incorrect finish acknowledgement')
+                require(all(e[2] == 0 for e in first['events'] if e[0] in ('drain_output','abort')),
+                        'WASM output remained pending after drain or abort')
                 captures = list((packet/'recordings').glob('*.obu'))
-                assert len(captures)==1 and captures[0].stat().st_size==bytes_sent
+                require(len(captures) == 1 and captures[0].stat().st_size == bytes_sent,
+                        'unexpected completed recording count or size')
                 decoded = packet/'browser-recording.raw'
                 with (packet/'BROWSER-DECODE.log').open('wb') as decode_log:
                     subprocess.run([avm,'--rawvideo','-o',decoded,captures[0]], check=True, timeout=30,
                                    stdout=decode_log,stderr=subprocess.STDOUT)
-                assert execute("return fixtureBlockedReads") > 0
+                require(execute("return fixtureBlockedReads") > 0, "fixture did not exercise backpressure")
                 rgba_frames = execute("return sampledRgba;")
-                assert len(rgba_frames) == 2
+                require(len(rgba_frames) == 2, 'expected two observed browser frames')
                 expected = []
                 for samples in rgba_frames:
                     rgba = bytes(samples)
-                    assert len(rgba) == CAPTURE_SIZE * CAPTURE_SIZE * 4
+                    require(len(rgba) == CAPTURE_SIZE * CAPTURE_SIZE * 4, 'incorrect observed RGBA length')
                     red, green, blue = rgba[0::4], rgba[1::4], rgba[2::4]
-                    assert red != green and green != blue and red != blue
-                    assert len(set(green)) > 1, "capture fixture lost its spatial pattern"
+                    require(red != green and green != blue and red != blue, 'capture fixture lost its color channels')
+                    require(len(set(green)) > 1, "capture fixture lost its spatial pattern")
                     expected.append(green + blue + red)
-                assert expected[0] != expected[1], "capture did not submit a changed picture"
+                require(expected[0] != expected[1], "capture did not submit a changed picture")
                 (packet / "browser-input.gbr").write_bytes(b"".join(expected))
                 raw = decoded.read_bytes()
                 frame_bytes = CAPTURE_SIZE * CAPTURE_SIZE * 3
-                assert len(raw) == len(expected) * frame_bytes
+                require(len(raw) == len(expected) * frame_bytes, 'incorrect AVM reconstruction length')
                 for index, frame in enumerate(expected):
                     start = index * frame_bytes
-                    assert raw[start:start + frame_bytes] == frame, (
-                        f"AVM reconstruction differs from observed browser input at frame {index}"
-                    )
+                    require(raw[start:start + frame_bytes] == frame,
+                            f"AVM reconstruction differs from observed browser input at frame {index}")
                 execute("window.failSend = true; document.querySelector('#start').click();")
                 wait(lambda: 'injected second capture send failure' in snapshot()['log'])
                 final = snapshot()
                 (packet/'EVENTS.json').write_text(json.dumps(final, indent=2))
-                assert [event[0] for event in final['events'][len(first['events']):]] == [
-                    'configure','encode_frame','send','drain_output','encode_frame','send-error','abort'], final
-                assert final['events'][-1][2]==0
+                require([event[0] for event in final['events'][len(first['events']):]] == [
+                    'configure','encode_frame','send','drain_output','encode_frame','send-error','abort'],
+                    f"unexpected interrupted capture events: {final}")
+                require(final['events'][-1][2] == 0, 'WASM output remained pending after interrupted capture')
                 wait(lambda: execute("return abortSocketClosed && !document.querySelector('#start').disabled;"))
                 partials = list((packet/'recordings').glob('*.part'))
-                assert len(partials) == 1
+                require(len(partials) == 1, 'expected one interrupted recording')
                 sent_first = final['events'][len(first['events']) + 2][1]
-                assert partials[0].read_bytes() == captures[0].read_bytes()[:sent_first]
-                assert list((packet/'recordings').glob('*.obu'))==captures
+                require(partials[0].read_bytes() == captures[0].read_bytes()[:sent_first],
+                        'interrupted recording differs from the accepted first chunk')
+                require(list((packet/'recordings').glob('*.obu')) == captures,
+                        'interrupted capture changed the completed recording set')
                 print('Chromium demo: stock-exact changed capture, send/drain/finish, abort after send failure')
             finally:
                 try:
