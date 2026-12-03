@@ -54,6 +54,42 @@ class CiValidationTests(unittest.TestCase):
             self.assertEqual(reference["unmatched_required_passes"], list(required))
             self.assertEqual(later["status"], "PASS")
 
+    def test_required_reference_group_itself_must_run_once(self):
+        group = "reference-sessions"
+        required = {"reference-sessions": ("required_reference_test",)}
+        reference = [sys.executable, "-c", (
+            "print('test required_reference_test ... ok')\n"
+            "print('test an_additional_test ... ok')"
+        )]
+        neighbor = [sys.executable, "-c", "print('unrelated output')"]
+        for count in (0, 1, 2):
+            with self.subTest(group_runs=count), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp)
+                commands = [("before", neighbor), *((group, reference) for _ in range(count)),
+                            ("after", neighbor)]
+                status = ci_validation.run_commands(iter(commands), output, os.environ.copy(),
+                                                    required_passes=required)
+                self.assertEqual(status, int(count != 1))
+                rows = json.loads((output / "results.json").read_text())
+                self.assertEqual([row["name"] for row in rows if row["name"] != group],
+                                 ["before", "after"])
+                self.assertTrue(all(row["status"] == "PASS" for row in rows if row["name"] != group))
+                reference_rows = [row for row in rows if row["name"] == group]
+                self.assertEqual(len(reference_rows), max(1, count))
+                if count == 0:
+                    self.assertEqual(reference_rows[0], {"name": group, "status": "FAIL",
+                                                        "returncode": None, "log": None,
+                                                        "required_group_executions": 0})
+                    continue
+                logs = [Path(row["log"]) for row in reference_rows]
+                self.assertEqual(len(set(logs)), count)
+                for row, log in zip(reference_rows, logs, strict=True):
+                    self.assertEqual(row["returncode"], 0)
+                    self.assertIn("test an_additional_test ... ok", log.read_text())
+                    self.assertEqual(row["status"], "PASS" if count == 1 else "FAIL")
+                    if count == 2:
+                        self.assertEqual(row["required_group_executions"], 2)
+
     def test_ci_and_streaming_preserve_distinct_reference_targets(self):
         full = ("av2_reference_streaming", "vvc_reference_streaming",
                 "vvc_reference_scc", "prediction_preservation")

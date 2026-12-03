@@ -83,8 +83,14 @@ def run_commands(commands, output: Path, env: dict[str, str], *,
     output.mkdir(parents=True, exist_ok=True)
     results = []
     required_passes = required_passes or {}
+    group_runs = Counter()
     for name, command in commands:
-        log = output / f"{name}.log"
+        group_runs[name] += 1
+        log_dir = output
+        if group_runs[name] > 1:
+            log_dir = output / "repeated" / str(group_runs[name])
+            log_dir.mkdir(parents=True, exist_ok=True)
+        log = log_dir / f"{name}.log"
         print(f"CI: {name}", flush=True)
         with log.open("w") as stream:
             stream.write(f"$ {shlex.join(command)}\n\n")
@@ -103,6 +109,20 @@ def run_commands(commands, output: Path, env: dict[str, str], *,
         results.append(row)
         (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
         print(f"  {results[-1]['status']}: {log}", flush=True)
+    for name in required_passes:
+        count = group_runs[name]
+        if count == 1:
+            continue
+        print(f"error: required command group ran {count} times: {name}", file=sys.stderr)
+        if count == 0:
+            results.append({"name": name, "status": "FAIL", "returncode": None, "log": None,
+                            "required_group_executions": 0})
+        else:
+            for row in results:
+                if row["name"] == name:
+                    row.update(status="FAIL", required_group_executions=count)
+    if results:
+        (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     return int(not results or any(row["status"] != "PASS" for row in results))
 
 
