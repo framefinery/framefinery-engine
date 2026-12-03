@@ -262,17 +262,18 @@ fn av2_lossless_inter_profile(
         }
         _ => false,
     };
-    // The one-column layout is selected below the two-column transition.
-    // Wide planar two-row tiles use only the colocated writer.
-    let one_column_wide_planar =
-        tile_layout.cols == 1 && tile_layout.rows == 2 && wide_tile && !input_format.is_rgb();
+    // Wide two-row, one-column tiles use the same colocated writer for planar
+    // samples and supported RGB identity samples.
+    let one_column_wide = tile_layout.cols == 1
+        && tile_layout.rows == 2
+        && wide_tile
+        && (!input_format.is_rgb() || rgb_identity);
     let padded_two_column_422 = two_column_wide
         && bounded_wide_tile
         && stream_format.chroma_format == Av2ChromaFormat::Yuv422
         && input_format == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth);
-    let padded_planar_layout = one_column_wide_planar
-        || (!input_format.is_rgb() && narrow_four_columns)
-        || padded_two_column_422;
+    let padded_planar_layout =
+        (!input_format.is_rgb() && narrow_four_columns) || padded_two_column_422;
     let padded_wide_planar_layout = !input_format.is_rgb()
         && two_column_wide
         && tile_layout.regions[0].width != tile_layout.regions[1].width
@@ -283,8 +284,12 @@ fn av2_lossless_inter_profile(
     // Coded tile coordinates are unchanged by the visible crop. Reuse
     // the colocated writer when the same bounded RGB layout is padded.
     let padded_colocated = !aligned && full_motion_rgb;
-    let eligible = (colocated_layout || one_column_wide_planar)
-        && (aligned || padded_planar_layout || padded_wide_planar_layout || padded_colocated)
+    let eligible = (colocated_layout || one_column_wide)
+        && (aligned
+            || one_column_wide
+            || padded_planar_layout
+            || padded_wide_planar_layout
+            || padded_colocated)
         && matches!(stream_format.bit_depth.bits(), 8 | 10)
         && matches!(tile_layout.rows, 1 | 2);
     if !eligible {

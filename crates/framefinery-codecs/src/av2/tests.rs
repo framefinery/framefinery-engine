@@ -2598,7 +2598,9 @@ fn av2_lossless_inter_profile_preserves_layout_boundaries() {
             (1, 2),
             Some(Colocated(ResidualFirst)),
         ),
-        (520, 1080, "gbrp8", (1, 2), None),
+        (520, 1080, "gbrp8", (1, 2), Some(Colocated(ResidualFirst))),
+        (518, 1078, "rgb24", (1, 2), Some(Colocated(ResidualFirst))),
+        (800, 1072, "gbrp8", (1, 1), None),
         (1024, 1080, "rgb24", (2, 2), Some(Legacy)),
         (1088, 64, "yuv420p10le", (2, 1), Some(FullMotion)),
         (
