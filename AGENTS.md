@@ -238,6 +238,12 @@ enough to benchmark and review independently.
   specification permits it. Represent differences as explicit mode decisions
   or policy data, and gate unavailable or unhelpful tools at mode selection,
   not by copying the whole coding path.
+- Use one search policy across supported input formats. Gate candidate
+  availability on representation, syntax, or a validated capability boundary.
+  Base search effort on causal evidence from the content. File and corpus
+  identity, pixel format, and dimensions alone do not establish search utility.
+  When behavior changes, add a regression that observes the decision across
+  equivalent supported representations and covers a negative control.
 - Do not add a second implementation to work around a difficult format. First
   isolate the differing syntax or reconstruction rule, then share the common
   analysis and finalization code around it. Any intentional separate path must
