@@ -1,8 +1,10 @@
 """Regression coverage for failure propagation through the CI gate."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -34,6 +36,61 @@ class CiValidationTests(unittest.TestCase):
     def test_empty_campaign_is_not_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(ci_validation.run_commands([], Path(tmp), {}), 1)
+
+
+    def test_zero_reference_tests_cannot_pass_before_a_passing_group(self):
+        required = ci_validation.required_reference_passes(ci_validation.CI_REFERENCE_TARGETS)
+        command = [sys.executable, "-c", "print('running 0 tests')"]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            status = ci_validation.run_commands(
+                [("reference-sessions", command), ("later", command)], output, os.environ.copy(),
+                required_passes={"reference-sessions": required},
+            )
+            self.assertEqual(status, 1)
+            reference, later = json.loads((output / "results.json").read_text())
+            self.assertEqual(reference["returncode"], 0)
+            self.assertEqual(reference["status"], "FAIL")
+            self.assertEqual(reference["unmatched_required_passes"], list(required))
+            self.assertEqual(later["status"], "PASS")
+
+    def test_ci_and_streaming_preserve_distinct_reference_targets(self):
+        full = ("av2_reference_streaming", "vvc_reference_streaming",
+                "vvc_reference_scc", "prediction_preservation")
+        quick = ("av2_reference_streaming", "vvc_reference_streaming", "prediction_preservation")
+        self.assertEqual(ci_validation.CI_REFERENCE_TARGETS, full)
+        self.assertEqual(ci_validation.STREAMING_REFERENCE_TARGETS, quick)
+        for targets, count in ((full, 8), (quick, 7)):
+            command = ci_validation.reference_session_command(["cargo"], targets)
+            actual = tuple(command[index + 1] for index, value in enumerate(command) if value == "--test")
+            self.assertEqual(actual, targets)
+            self.assertEqual(len(set(ci_validation.required_reference_passes(targets))), count)
+        self.assertEqual(set(ci_validation.required_reference_passes(full))
+                         - set(ci_validation.required_reference_passes(quick)),
+                         {"vvc_required_reference_decodes_lossless_scc_444"})
+
+    def test_each_reference_test_must_pass_exactly_once(self):
+        required = ci_validation.required_reference_passes(ci_validation.STREAMING_REFERENCE_TARGETS)
+        expected = required[-1]
+        passed = [f"test {test} ... ok" for test in required[:-1]]
+        for extra, status in (
+            ([f"test {expected} ... ok", "test an_additional_test ... ok"], 0),
+            ([], 1),
+            ([f"test {expected} ... ignored"], 1),
+            ([f"test {expected} ... skipped"], 1),
+            ([f"test {expected} ... ok"] * 2, 1),
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp)
+                test_log = "\n".join(passed + extra)
+                command = [sys.executable, "-c", f"print({test_log!r})"]
+                actual = ci_validation.run_commands(
+                    [("native-reference-sessions", command)], output, os.environ.copy(),
+                    required_passes={"native-reference-sessions": required},
+                )
+                self.assertEqual(actual, status)
+                result, = json.loads((output / "results.json").read_text())
+                self.assertEqual(result.get("unmatched_required_passes", []), [expected] if status else [])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,35 @@ import reference_tools
 ROOT = Path(__file__).resolve().parents[1]
 SETS = ("ci-smoke", "regression", "multictu-regression", "unusual-geometry-smoke", "pipeline-smoke")
 SOURCE_FILTER_SETS = {"ci-smoke", "unusual-geometry-smoke", "pipeline-smoke"}
+REFERENCE_SESSION_PASSES = {
+    "av2_reference_streaming": (
+        "av2_required_reference_decodes_complete_prefixes_before_flush",
+        "av2_required_reference_preserves_newmv_chroma_8_bit",
+        "av2_required_reference_preserves_newmv_chroma_10_bit",
+        "av2_required_reference_decodes_lossy_coefficient_bank_transitions",
+    ),
+    "vvc_reference_streaming": ("vvc_required_reference_decodes_complete_prefixes_before_flush",),
+    "vvc_reference_scc": ("vvc_required_reference_decodes_lossless_scc_444",),
+    "prediction_preservation": (
+        "required_lossless_changed_texture_preserves_prediction_benefit",
+        "prediction_evidence_rejects_omission_corruption_and_all_intra_substitution",
+    ),
+}
+CI_REFERENCE_TARGETS = tuple(REFERENCE_SESSION_PASSES)
+STREAMING_REFERENCE_TARGETS = ("av2_reference_streaming", "vvc_reference_streaming", "prediction_preservation")
+
+
+def required_reference_passes(targets: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(test for target in targets for test in REFERENCE_SESSION_PASSES[target])
+
+
+def reference_session_command(cargo: list[str], targets: tuple[str, ...],
+                              cargo_options: tuple[str, ...] = ()) -> list[str]:
+    command = [*cargo, "test", "--locked", "--release", *cargo_options, "-p", "framefinery-codecs",
+               "--features", "av2 vvc"]
+    for target in targets:
+        command += ["--test", target]
+    return [*command, "--", "--include-ignored", "--test-threads=1"]
 
 
 def validation_commands(ff: Path, output: Path):
@@ -47,10 +77,12 @@ def validation_commands(ff: Path, output: Path):
                     yield name, command
 
 
-def run_commands(commands, output: Path, env: dict[str, str]) -> int:
+def run_commands(commands, output: Path, env: dict[str, str], *,
+                 required_passes: dict[str, tuple[str, ...]] | None = None) -> int:
     """Run every group, record every failure, and fail the aggregate gate."""
     output.mkdir(parents=True, exist_ok=True)
     results = []
+    required_passes = required_passes or {}
     for name, command in commands:
         log = output / f"{name}.log"
         print(f"CI: {name}", flush=True)
@@ -58,11 +90,20 @@ def run_commands(commands, output: Path, env: dict[str, str]) -> int:
             stream.write(f"$ {shlex.join(command)}\n\n")
             stream.flush()
             result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
-        results.append({"name": name, "status": "PASS" if result.returncode == 0 else "FAIL",
-                        "returncode": result.returncode, "log": str(log)})
+        row = {"name": name, "status": "PASS" if result.returncode == 0 else "FAIL",
+               "returncode": result.returncode, "log": str(log)}
+        if name in required_passes:
+            lines = Counter(log.read_text(errors="replace").splitlines())
+            unmatched = [test for test in required_passes[name] if lines[f"test {test} ... ok"] != 1]
+            if unmatched:
+                row["status"] = "FAIL"
+                row["unmatched_required_passes"] = unmatched
+                for test in unmatched:
+                    print(f"error: required native test did not pass exactly once: {test}", file=sys.stderr)
+        results.append(row)
         (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
         print(f"  {results[-1]['status']}: {log}", flush=True)
-    return int(not results or any(row["returncode"] != 0 for row in results))
+    return int(not results or any(row["status"] != "PASS" for row in results))
 
 
 def main() -> int:
@@ -80,14 +121,10 @@ def main() -> int:
         decoder = reference_tools.resolve_tool(manifests[codec], "decoder", no_build=True)
         env[f"FRAMEFINERY_{codec.upper()}_DECODER"] = decoder
     env["FRAMEFINERY_TEST_ARTIFACT_DIR"] = str(output / "sessions")
-    commands = [("reference-sessions", [
-        *shlex.split(args.cargo), "test", "--locked", "--release", "-p", "framefinery-codecs",
-        "--features", "av2 vvc", "--test", "av2_reference_streaming",
-        "--test", "vvc_reference_streaming", "--test", "vvc_reference_scc",
-        "--test", "prediction_preservation", "--", "--include-ignored", "--test-threads=1",
-    ])]
+    commands = [("reference-sessions", reference_session_command(shlex.split(args.cargo), CI_REFERENCE_TARGETS))]
     commands.extend(validation_commands(args.ff.resolve(), output))
-    status = run_commands(commands, output, env)
+    status = run_commands(commands, output, env,
+                          required_passes={"reference-sessions": required_reference_passes(CI_REFERENCE_TARGETS)})
     if status == 0:
         # Logs/checksums remain; these are disposable inputs and decoded prefixes
         # owned by this successful run, never the persistent six-vector sources.

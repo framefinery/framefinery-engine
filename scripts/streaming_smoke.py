@@ -104,12 +104,10 @@ def main() -> int:
     if ci_validation.run_commands(build, output / "build", env):
         return 1
 
-    checks = [("native-reference-sessions", [
-        *cargo, "test", "--locked", "--release", "-j1", "-p", "framefinery-codecs",
-        "--features", "av2 vvc", "--test", "av2_reference_streaming", "--test",
-        "vvc_reference_streaming", "--test", "prediction_preservation",
-        "--", "--include-ignored", "--test-threads=1",
-    ])]
+    reference_targets = ci_validation.STREAMING_REFERENCE_TARGETS
+    checks = [("native-reference-sessions", ci_validation.reference_session_command(
+        cargo, reference_targets, ("-j1",),
+    ))]
     cli = [(name, command) for name, command in ci_validation.validation_commands(ff, output)
            if name.endswith("-gop3-ci-smoke")]
     if len(cli) != 4:
@@ -130,18 +128,10 @@ def main() -> int:
         ]))
     else:
         print("Chromium demo omitted; supplying --chromium and --chromedriver enables it.")
-    status = ci_validation.run_commands(checks, output, env)
-    session_log = (output / "native-reference-sessions.log").read_text()
-    required_tests = [
-        "av2_required_reference_decodes_complete_prefixes_before_flush",
-        "vvc_required_reference_decodes_complete_prefixes_before_flush",
-        "required_lossless_changed_texture_preserves_prediction_benefit",
-        "prediction_evidence_rejects_omission_corruption_and_all_intra_substitution",
-    ]
-    for test in required_tests:
-        if session_log.splitlines().count(f"test {test} ... ok") != 1:
-            print(f"error: required native test did not pass exactly once: {test}", file=sys.stderr)
-            status = 1
+    status = ci_validation.run_commands(
+        checks, output, env,
+        required_passes={"native-reference-sessions": ci_validation.required_reference_passes(reference_targets)},
+    )
     try:
         verify_prediction_artifacts(output)
     except (OSError, ValueError) as error:
