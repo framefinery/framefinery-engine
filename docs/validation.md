@@ -347,8 +347,9 @@ cargo test --locked -p framefinery-codecs --release --features vvc \
 The explicitly selected test requires source/internal/reference equality for
 all six frames at each depth. Missing decoders, decode failures and mismatches
 fail without a skip. Artifacts are preserved under the supplied directory
-outside the checkout. This complements the open-session prefix check above;
-the separate WASM wrapper remains unfinished as described in the API contract.
+outside the checkout. This complements the open-session prefix check above.
+The [portable streaming smoke](#portable-streaming-smoke) covers the compiled
+WASM wrapper and can include the browser transport.
 
 ## Batch Fixtures
 

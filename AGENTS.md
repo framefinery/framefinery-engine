@@ -363,11 +363,14 @@ Ad hoc decode/playback notes for generated WASM captures:
 - The browser demo should center-crop the captured screen to the configured
   encode dimensions without scaling. Scaling browser screen captures into the
   encode size adds resampling noise that dominates screen-content experiments.
-- The browser demo uses `/stream`, a dependency-free WebSocket receiver in
-  `examples/wasm-screen-capture/server.py`. It sends the WASM ABI's
-  per-`encode_frame` output (`ff_wasm_last_output_ptr/len`) as binary messages;
-  the server writes a `.part` file as bytes arrive and renames it after the
-  browser sends the final frame count.
+- Follow the [WASM demo host contract](examples/wasm-screen-capture/README.md).
+  Copy pending bytes using `ff_wasm_output_ptr` and `ff_wasm_output_len`, send
+  them over `/stream`, then call `ff_wasm_drain_output`. On finish, call
+  `ff_wasm_flush` and send and drain any final bytes before sending the frame
+  and byte counts. Wait for the matching finish acknowledgement before
+  reporting a saved recording. Use the
+  [portable streaming smoke](docs/validation.md#portable-streaming-smoke) to
+  verify binding and host changes.
 - If no sidecar metadata exists, infer raw playback dimensions from decoded
   size: for `gbrp8`, bytes = frames * width * height * 3. The frame count is
   often in the filename, e.g. `30f`.

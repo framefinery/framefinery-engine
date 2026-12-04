@@ -71,10 +71,12 @@ scratch are per-frame. Output transfers to the caller, and terminal flush or
 failure releases references, payload caches and picture instrumentation state.
 See the [VVC API notes](api-v0.md#vvc-implementation-and-coverage) for details.
 
-Open implementation gap: the unpublished WASM capture wrapper recreates an
-encoder per frame and retains transmitted output. It must reuse native sessions
-and drain output with bounded backpressure. Native session validation does not
-prove browser/WASM behavior; this remains unfinished against the contract.
+The unpublished [WASM capture wrapper](../examples/wasm-screen-capture/README.md)
+uses a persistent native owned session and holds a pending output step until
+the host drains it. The browser applies bounded WebSocket backpressure, flushes
+and drains before finish, and waits for the receiver acknowledgement. Use the
+[portable streaming smoke](validation.md#portable-streaming-smoke) for compiled
+WASM lifecycle and browser delivery coverage.
 
 Optional codecs and filters should be selected at build time using Cargo
 features or separate crates. The Makefile default enables the normal product

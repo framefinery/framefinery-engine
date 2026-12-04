@@ -432,13 +432,17 @@ The [required VTM prefix check](validation.md#vvc-incremental-session-reference-
 decodes ordered prefixes before finalization, including changed/repeated frames,
 predictive GOP resets, native format/depth neighbors and lossless SCC.
 
-### Open implementation gaps
+### WASM capture session
 
-The unpublished WASM capture demo creates an encoder per frame and retains
-cumulative encoded output. It must reuse persistent native sessions and drain
-each step with bounded browser/transport queues. This remains an implementation
-gap, not a compliant exception. The primary example avoids caller-owned history;
-native tests do not prove WASM execution, browser backpressure or wrapper lifecycle.
+The unpublished [WASM capture demo](../examples/wasm-screen-capture/README.md)
+uses one owned native encoder session per capture. The binding exposes one
+pending output step from encode or flush. The host must copy and drain that
+step before the next encode, configure, or flush, and it must keep transport
+backpressure bounded. Abort releases the binding's session and pending bytes.
+The server retains the intentional recording. The
+[portable streaming smoke](validation.md#portable-streaming-smoke) covers
+compiled WASM lifecycle and stock reconstruction in Node and can exercise
+the browser host and its receiver in Chromium.
 
 ## Encoded Chunks
 
