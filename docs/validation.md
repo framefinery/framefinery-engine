@@ -407,10 +407,13 @@ reconstruction. A lossless stream should only be enabled for a codec when both
 checks are expected to pass.
 Rows may also set `filters=<spec>|<spec>` to append executable transform
 filters to the `ff encode` command. The committed `pipeline-smoke` set covers
-`identity`, `crop`, and `scale`. Lossless source-byte comparison is only applied
-when all filters are source-preserving; mutating filters still require
-non-empty encoded output and internal reconstruction, plus optional reference
-decoder agreement.
+`identity`, `crop`, and `scale`. Lossless validation applies the transform
+chain independently to one source frame at a time and compares each visible
+reconstructed frame with the expected pixels. Crop uses plane-aligned sample
+coordinates, and scale uses nearest-neighbor sampling separately on each
+plane. File inputs and generated pattern sources use this same check.
+Required reference decoding still compares the reference and internal
+reconstructions.
 `pattern=source_y4m_convert` rows are generated from an external Y4M `path`
 while changing only chroma sampling, not bit depth. Release benchmarks use this
 for derived 4:2:2 and 4:4:4 rows so the scripts create and clean the raw

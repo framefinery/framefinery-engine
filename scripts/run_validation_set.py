@@ -7,9 +7,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -45,6 +47,13 @@ class FileCase:
     vector: generate_test_vectors.TestVector
     path: Path
     cleanup_path: Path | None
+
+
+@dataclass(frozen=True)
+class PixelTransform:
+    width: int
+    height: int
+    crop_origin: tuple[int, int] | None
 
 
 def main() -> int:
@@ -353,11 +362,7 @@ def run_source_case(vector: generate_test_vectors.TestVector, args: argparse.Nam
         command,
         args,
         vector,
-        lossless_source=(
-            vector
-            if effective_lossless(vector, args) and filters_preserve_source(vector)
-            else None
-        ),
+        lossless_source=vector if effective_lossless(vector, args) else None,
     )
 
 
@@ -374,17 +379,10 @@ def append_vector_filters(command: list[str], vector: generate_test_vectors.Test
         command.extend(["--filter", filter_spec])
 
 
-def filters_preserve_source(vector: generate_test_vectors.TestVector) -> bool:
-    return all(
-        filter_spec.split("=", 1)[0].split(":", 1)[0] == "identity"
-        for filter_spec in vector.filters
-    )
-
-
 def lossless_source(
     vector: generate_test_vectors.TestVector, vector_path: Path, args: argparse.Namespace
 ) -> Path | generate_test_vectors.TestVector | None:
-    if not effective_lossless(vector, args) or not filters_preserve_source(vector):
+    if not effective_lossless(vector, args):
         return None
     if args.direct_source_files and vector.pattern == "source_file" and vector.source_path:
         return vector
@@ -537,7 +535,17 @@ def run_command(
             reference_sha256="n/a",
         )
     recon_sha = sha256_file(recon)
-    lossless_status = validate_lossless_source(lossless_source, recon)
+    transforms = ()
+    try:
+        transforms = pixel_transforms(vector)
+        if lossless_source is not None and transforms:
+            lossless_status = validate_lossless_frames(
+                lossless_source, recon, vector, transforms
+            )
+        else:
+            lossless_status = validate_lossless_source(lossless_source, recon)
+    except ValueError as error:
+        lossless_status = ("FAIL", f"cannot validate filter output: {error}")
     if lossless_status is not None and lossless_status[0] == "FAIL":
         return ValidationResult(
             vector_name=vector_name,
@@ -552,7 +560,8 @@ def run_command(
             recon_sha256=recon_sha,
             reference_sha256="n/a",
         )
-    reference_status = validate_reference_decode(args, output, recon, reference_recon, log, vector)
+    visible = replace(vector, width=transforms[-1].width, height=transforms[-1].height) if transforms else vector
+    reference_status = validate_reference_decode(args, output, recon, reference_recon, log, visible)
     if reference_status is not None and reference_status[0] == "FAIL":
         return ValidationResult(
             vector_name=vector_name,
@@ -620,6 +629,125 @@ def run_command(
     return result
 
 
+def pixel_transforms(vector: generate_test_vectors.TestVector) -> tuple[PixelTransform, ...]:
+    width, height = vector.width, vector.height
+    transforms = []
+    for spec in vector.filters:
+        if spec == "identity":
+            continue
+        name, _, params = spec.partition("=")
+        required = {"crop": {"x", "y", "w", "h"}, "scale": {"w", "h"}}.get(name)
+        values = {}
+        for param in params.split(":"):
+            key, _, value = param.partition("=")
+            if required is None or key not in required or key in values or not re.fullmatch(r"\+?[0-9]+", value):
+                raise ValueError(f"unsupported transform specification {spec!r}")
+            values[key] = int(value)
+        if set(values) != required or not values["w"] or not values["h"]:
+            raise ValueError(f"incomplete transform or empty geometry in {spec!r}")
+        out_width, out_height = values["w"], values["h"]
+        origin = (values["x"], values["y"]) if name == "crop" else None
+        if origin is not None and (origin[0] + out_width > width or origin[1] + out_height > height):
+            raise ValueError(f"crop exceeds input geometry in {spec!r}")
+        x, y = origin or (0, 0)
+        for divisor_x, divisor_y, _ in validation_plane_layout(vector.fmt):
+            if out_width % divisor_x or out_height % divisor_y or x % divisor_x or y % divisor_y:
+                raise ValueError(f"unaligned output geometry in {spec!r}")
+        transforms.append(PixelTransform(out_width, out_height, origin))
+        width, height = out_width, out_height
+    return tuple(transforms)
+
+
+def validation_plane_layout(fmt: str) -> tuple[tuple[int, int, int], ...]:
+    if fmt == "rgb24":
+        return ((1, 1, 3),)
+    if fmt == "gbrp8":
+        return ((1, 1, 1),) * 3
+    _, (chroma_width, chroma_height) = generate_test_vectors.planar_yuv_plane_sizes(2, 2, fmt)
+    sample_bytes = generate_test_vectors.bytes_per_sample(generate_test_vectors.yuv_bit_depth(fmt))
+    chroma = (2 // chroma_width, 2 // chroma_height, sample_bytes)
+    return (1, 1, sample_bytes), chroma, chroma
+
+
+def transform_validation_frame(
+    frame: bytes, vector: generate_test_vectors.TestVector, transforms: tuple[PixelTransform, ...]
+) -> bytes:
+    width, height = vector.width, vector.height
+    layout = validation_plane_layout(vector.fmt)
+    for transform in transforms:
+        output = bytearray()
+        offset = 0
+        for divisor_x, divisor_y, stride in layout:
+            in_width, in_height = width // divisor_x, height // divisor_y
+            out_width, out_height = transform.width // divisor_x, transform.height // divisor_y
+            if transform.crop_origin is not None:
+                x, y = transform.crop_origin[0] // divisor_x, transform.crop_origin[1] // divisor_y
+                for row in range(y, y + out_height):
+                    start = offset + (row * in_width + x) * stride
+                    output.extend(frame[start:start + out_width * stride])
+            else:
+                columns = [x * in_width // out_width * stride for x in range(out_width)]
+                for row in range(out_height):
+                    start = offset + row * in_height // out_height * in_width * stride
+                    for column in columns:
+                        sample = start + column
+                        output.extend(frame[sample:sample + stride])
+            offset += in_width * in_height * stride
+        frame = bytes(output)
+        width, height = transform.width, transform.height
+    return frame
+
+
+def validation_source_frames(
+    source: Path | generate_test_vectors.TestVector, vector: generate_test_vectors.TestVector
+):
+    if isinstance(source, Path):
+        path = source
+    elif source.pattern == "source_file":
+        path = source_file_path(source)
+    else:
+        for index in range(vector.frames):
+            yield source_filter_pattern_frame(vector, index)
+        return
+
+    is_y4m = path.suffix.lower() == ".y4m"
+    frame_len = generate_test_vectors.raw_frame_len(vector)
+    with path.open("rb") as stream:
+        if is_y4m and not stream.readline().startswith(b"YUV4MPEG2 "):
+            raise ValueError(f"source is not a Y4M stream: {path}")
+        for index in range(vector.frames):
+            if is_y4m and not stream.readline().startswith(b"FRAME"):
+                raise ValueError(f"Y4M source has invalid frame marker at frame {index + 1}")
+            frame = stream.read(frame_len)
+            if len(frame) != frame_len:
+                raise ValueError(f"source is too short at frame {index + 1}")
+            yield frame
+
+
+def validate_lossless_frames(
+    source: Path | generate_test_vectors.TestVector,
+    recon: Path,
+    vector: generate_test_vectors.TestVector,
+    transforms: tuple[PixelTransform, ...],
+) -> tuple[str, str]:
+    width, height = (transforms[-1].width, transforms[-1].height) if transforms else (vector.width, vector.height)
+    source_description = "transformed source" if transforms else "source"
+    output_frame_len = generate_test_vectors.raw_frame_len_for_format(width, height, vector.fmt)
+    expected_bytes = output_frame_len * vector.frames
+    recon_size = recon.stat().st_size
+    if recon_size != expected_bytes:
+        return (
+            "FAIL",
+            f"lossless reconstruction length differs from {source_description} ({recon_size} != {expected_bytes})",
+        )
+    with closing(validation_source_frames(source, vector)) as frames, recon.open("rb") as reconstructed:
+        for index, frame in enumerate(frames, start=1):
+            expected_frame = transform_validation_frame(frame, vector, transforms) if transforms else frame
+            if reconstructed.read(output_frame_len) != expected_frame:
+                return ("FAIL", f"lossless reconstruction differs from {source_description} at frame {index}")
+    return ("PASS", f"lossless reconstruction matches {source_description}")
+
+
 def validate_lossless_source(
     source: Path | generate_test_vectors.TestVector | None, recon: Path
 ) -> tuple[str, str] | None:
@@ -627,53 +755,27 @@ def validate_lossless_source(
         return None
     if isinstance(source, Path):
         return validate_lossless_file_prefix(source, recon, source.stat().st_size)
-    if (
-        source.pattern == "source_file"
-        and source.source_path is not None
-    ):
+    if source.pattern == "source_file" and source.source_path is not None:
         if source.source_path.suffix.lower() == ".y4m":
             return validate_lossless_y4m_file_prefix(source, recon)
         source_path = source_file_path(source)
         expected_bytes = generate_test_vectors.raw_frame_len(source) * source.frames
         return validate_lossless_file_prefix(source_path, recon, expected_bytes)
-    else:
-        source_bytes = source_filter_pattern_bytes(source)
-    recon_bytes = recon.read_bytes()
-    if source_bytes != recon_bytes:
-        if len(source_bytes) != len(recon_bytes):
-            return (
-                "FAIL",
-                f"lossless reconstruction length differs from source ({len(recon_bytes)} != {len(source_bytes)})",
-            )
-        return ("FAIL", "lossless reconstruction differs from source")
-    return ("PASS", "lossless reconstruction matches source")
+    return validate_lossless_frames(source, recon, source, ())
 
 
-def source_filter_pattern_bytes(vector: generate_test_vectors.TestVector) -> bytes:
-    """Independent PatternSource oracle; leave historical file fixtures unchanged.
-
-    File fixtures zero-pad high-depth samples and interpret pattern tuples as
-    GBR. Rust PatternSource uses full-range scaling and RGB tuples. Share the
-    existing renderer and adapt only this source boundary's sample semantics.
-    """
-    if vector.pattern == "bitdepth_canary":
-        return generate_test_vectors.generate_yuv(vector, {})
-    depth = generate_test_vectors.yuv_bit_depth(vector.fmt)
-    if depth is not None and depth > 8:
-        base = replace(vector, fmt=vector.fmt.split("p", 1)[0] + "p8")
-        maximum = (1 << depth) - 1
-        return b"".join(((sample * maximum + 127) // 255).to_bytes(2, "little")
-                        for sample in generate_test_vectors.generate_yuv(base, {}))
+def source_filter_pattern_frame(vector: generate_test_vectors.TestVector, index: int) -> bytes:
+    """Render the original frame index using the public PatternSource semantics."""
+    pattern = vector.pattern.strip()
+    pattern = "color_blocks" if pattern == "blocks" else pattern
+    if pattern != vector.pattern:
+        vector = replace(vector, pattern=pattern)
     if vector.fmt in {"gbrp8", "rgb24"}:
-        output = bytearray()
-        for frame in range(vector.frames):
-            red, green, blue = generate_test_vectors.render_frame(vector, frame)
-            if vector.fmt == "gbrp8":
-                output.extend(green + blue + red)
-            else:
-                output.extend(value for pixel in zip(red, green, blue) for value in pixel)
-        return bytes(output)
-    return generate_test_vectors.generate_yuv(vector, {})
+        red, green, blue = generate_test_vectors.render_frame(vector, index)
+        if vector.fmt == "gbrp8":
+            return bytes(green + blue + red)
+        return bytes(value for pixel in zip(red, green, blue) for value in pixel)
+    return generate_test_vectors.render_planar_yuv_frame(vector, index, full_range=True)
 
 
 def validate_lossless_y4m_file_prefix(

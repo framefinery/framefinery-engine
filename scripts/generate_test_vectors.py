@@ -517,15 +517,8 @@ def generate_yuv(vector: TestVector, sources: dict[str, TestVectorSource]) -> by
         return generate_gbrp8(vector)
     if vector.fmt == "rgb24":
         return generate_rgb24(vector)
-    bit_depth = yuv420_bit_depth(vector.fmt)
-    if bit_depth is not None:
-        return generate_yuv420p(vector, bit_depth)
-    bit_depth = yuv422_bit_depth(vector.fmt)
-    if bit_depth is not None:
-        return generate_yuv422p(vector, bit_depth)
-    bit_depth = yuv444_bit_depth(vector.fmt)
-    if bit_depth is not None:
-        return generate_yuv444p(vector, bit_depth)
+    if yuv_bit_depth(vector.fmt) is not None:
+        return b"".join(render_planar_yuv_frame(vector, index) for index in range(vector.frames))
     raise ValueError(f"unsupported generated pixel format: {vector.fmt}")
 
 
@@ -1142,106 +1135,40 @@ def bytes_per_sample(bit_depth: int) -> int:
     return 1 if bit_depth <= 8 else 2
 
 
-def generate_yuv420p(vector: TestVector, bit_depth: int) -> bytes:
+def render_planar_yuv_frame(vector: TestVector, index: int, *, full_range: bool = False) -> bytes:
+    """Render one indexed frame in plane order and native little-endian sample width."""
+    bit_depth = yuv_bit_depth(vector.fmt)
+    if bit_depth is None:
+        raise ValueError(f"unsupported planar YUV format: {vector.fmt}")
+    luma, chroma = planar_yuv_plane_sizes(vector.width, vector.height, vector.fmt)
     if vector.pattern == "bitdepth_canary":
-        return generate_yuv420p_bitdepth_canary(vector, bit_depth)
-
-    out = bytearray()
-    for frame in range(vector.frames):
-        y_plane, u444, v444 = render_frame(vector, frame)
-        u_plane = bytearray()
-        v_plane = bytearray()
-        for y in range(0, vector.height, 2):
-            for x in range(0, vector.width, 2):
-                indices = (
-                    pixel_index(vector, x, y),
-                    pixel_index(vector, x + 1, y),
-                    pixel_index(vector, x, y + 1),
-                    pixel_index(vector, x + 1, y + 1),
-                )
-                u_plane.append(sum(u444[idx] for idx in indices) // 4)
-                v_plane.append(sum(v444[idx] for idx in indices) // 4)
-        out.extend(y_plane)
-        out.extend(u_plane)
-        out.extend(v_plane)
-    data = bytes(out)
-    if bit_depth > 8:
-        return zero_pad_planar8_to_le(data, bit_depth)
-    return data
-
-
-def generate_yuv422p(vector: TestVector, bit_depth: int) -> bytes:
-    if vector.pattern == "bitdepth_canary":
-        return generate_yuv422p_bitdepth_canary(vector, bit_depth)
-
-    out = bytearray()
-    for frame in range(vector.frames):
-        y_plane, u444, v444 = render_frame(vector, frame)
-        u_plane = bytearray()
-        v_plane = bytearray()
-        for y in range(vector.height):
-            for x in range(0, vector.width, 2):
-                indices = (
-                    pixel_index(vector, x, y),
-                    pixel_index(vector, x + 1, y),
-                )
-                u_plane.append(sum(u444[idx] for idx in indices) // 2)
-                v_plane.append(sum(v444[idx] for idx in indices) // 2)
-        out.extend(y_plane)
-        out.extend(u_plane)
-        out.extend(v_plane)
-    data = bytes(out)
-    if bit_depth > 8:
-        return zero_pad_planar8_to_le(data, bit_depth)
-    return data
-
-
-def generate_yuv444p(vector: TestVector, bit_depth: int) -> bytes:
-    if vector.pattern == "bitdepth_canary":
-        return generate_yuv444p_bitdepth_canary(vector, bit_depth)
-
-    out = bytearray()
-    for frame in range(vector.frames):
-        y_plane, u_plane, v_plane = render_frame(vector, frame)
-        out.extend(y_plane)
-        out.extend(u_plane)
-        out.extend(v_plane)
-    data = bytes(out)
-    if bit_depth > 8:
-        return zero_pad_planar8_to_le(data, bit_depth)
-    return data
-
-
-def generate_yuv420p_bitdepth_canary(vector: TestVector, bit_depth: int) -> bytes:
+        if bit_depth <= 8:
+            raise ValueError("bitdepth_canary is intended for high-depth generated vectors")
+        output = bytearray()
+        for plane, (width, height) in enumerate((luma, chroma, chroma)):
+            append_canary_plane(output, width, height, bit_depth, index, plane)
+        return bytes(output)
+    y, u, v = render_frame(vector, index)
+    if chroma != luma:
+        subsample_x = luma[0] // chroma[0]
+        subsample_y = luma[1] // chroma[1]
+        averaged_u = bytearray()
+        averaged_v = bytearray()
+        footprint = subsample_x * subsample_y
+        for top in range(0, vector.height, subsample_y):
+            for left in range(0, vector.width, subsample_x):
+                samples = [pixel_index(vector, left + dx, top + dy)
+                           for dy in range(subsample_y) for dx in range(subsample_x)]
+                averaged_u.append(sum(u[sample] for sample in samples) // footprint)
+                averaged_v.append(sum(v[sample] for sample in samples) // footprint)
+        u, v = averaged_u, averaged_v
+    frame = bytes(y + u + v)
     if bit_depth <= 8:
-        raise ValueError("bitdepth_canary is intended for high-depth generated vectors")
-    out = bytearray()
-    for frame in range(vector.frames):
-        append_canary_plane(out, vector.width, vector.height, bit_depth, frame, plane=0)
-        append_canary_plane(out, vector.width // 2, vector.height // 2, bit_depth, frame, plane=1)
-        append_canary_plane(out, vector.width // 2, vector.height // 2, bit_depth, frame, plane=2)
-    return bytes(out)
-
-
-def generate_yuv422p_bitdepth_canary(vector: TestVector, bit_depth: int) -> bytes:
-    if bit_depth <= 8:
-        raise ValueError("bitdepth_canary is intended for high-depth generated vectors")
-    out = bytearray()
-    for frame in range(vector.frames):
-        append_canary_plane(out, vector.width, vector.height, bit_depth, frame, plane=0)
-        append_canary_plane(out, vector.width // 2, vector.height, bit_depth, frame, plane=1)
-        append_canary_plane(out, vector.width // 2, vector.height, bit_depth, frame, plane=2)
-    return bytes(out)
-
-
-def generate_yuv444p_bitdepth_canary(vector: TestVector, bit_depth: int) -> bytes:
-    if bit_depth <= 8:
-        raise ValueError("bitdepth_canary is intended for high-depth generated vectors")
-    out = bytearray()
-    for frame in range(vector.frames):
-        for plane in range(3):
-            append_canary_plane(out, vector.width, vector.height, bit_depth, frame, plane)
-    return bytes(out)
+        return frame
+    if full_range:
+        maximum = (1 << bit_depth) - 1
+        return b"".join(((sample * maximum + 127) // 255).to_bytes(2, "little") for sample in frame)
+    return zero_pad_planar8_to_le(frame, bit_depth)
 
 
 def append_canary_plane(
