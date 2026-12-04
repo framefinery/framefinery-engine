@@ -364,11 +364,14 @@ Ad hoc decode/playback notes for generated WASM captures:
   encode dimensions without scaling. Scaling browser screen captures into the
   encode size adds resampling noise that dominates screen-content experiments.
 - Follow the [WASM demo host contract](examples/wasm-screen-capture/README.md).
+  <!-- wasm-host-exports:start -->
   Copy pending bytes using `ff_wasm_output_ptr` and `ff_wasm_output_len`, send
   them over `/stream`, then call `ff_wasm_drain_output`. On finish, call
   `ff_wasm_flush` and send and drain any final bytes before sending the frame
   and byte counts. Wait for the matching finish acknowledgement before
-  reporting a saved recording. Use the
+  reporting a saved recording.
+  <!-- wasm-host-exports:end -->
+  Use the
   [portable streaming smoke](docs/validation.md#portable-streaming-smoke) to
   verify binding and host changes.
 - If no sidecar metadata exists, infer raw playback dimensions from decoded

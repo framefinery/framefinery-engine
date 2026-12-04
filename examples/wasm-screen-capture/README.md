@@ -26,14 +26,17 @@ retains only the bytes already written in the `.part` file. Concurrent or
 same-second recordings receive a numbered suffix if their usual filename has
 already been taken.
 
+<!-- wasm-host-exports:start -->
 The WASM target uses one native owned encoder session per capture. Each call
-exposes its complete output through `ff_wasm_output_ptr/len`. Copy that output
-before calling `ff_wasm_drain_output` or the next encode, configure or flush
-call will fail while bytes remain pending. Finalize with `ff_wasm_flush` and
-drain any final output before closing the transport. After that, repeated flush
-calls succeed and encoding fails until configuration. `ff_wasm_abort` releases
-the session and discards any pending output. The encoded byte count is a
-counter. The server retains the intentional file recording.
+exposes its complete output through `ff_wasm_output_ptr` and `ff_wasm_output_len`.
+Copy that output before calling `ff_wasm_drain_output` or the next encode,
+configure or flush call will fail while bytes remain pending. Finalize with
+`ff_wasm_flush` and drain any final output before closing the transport.
+After that, repeated flush calls succeed and encoding fails until
+configuration. `ff_wasm_abort` releases the session and discards any pending
+output. The encoded byte count is a counter. The server retains the
+intentional file recording.
+<!-- wasm-host-exports:end -->
 
 After the server acknowledges a saved recording, the browser emits one
 `browser-host-timing/v1` JSON log record. All intervals use the browser's
@@ -64,8 +67,9 @@ clock and tests resolved, partially resolved, coincident and aborted samples:
 node examples/wasm-screen-capture/test-host-timing.mjs
 ```
 
-The Node.js regression runs the compiled WASM and checks multi-frame
-lossless native parity and required decoder output for both codecs:
+The Node.js regression checks that every function named in the marked host
+guidance is exported by the compiled WASM. It also checks multi-frame
+lossless native parity and required decoder output for both codecs.
 
 ```sh
 node examples/wasm-screen-capture/test-wasm-session.mjs \

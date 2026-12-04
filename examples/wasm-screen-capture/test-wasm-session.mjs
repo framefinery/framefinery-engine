@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { checkHostExports } from "./check-host-exports.mjs";
 
 const args = process.argv.slice(2);
 assert.equal(args.length, 5, "expected WASM, ff, AVM decoder, VTM decoder and a new output directory");
 const [modulePath, native, avm, vtm, output] = args.map((path) => resolve(path));
 mkdirSync(output);
-const { instance } = await WebAssembly.instantiate(readFileSync(modulePath));
+const { module, instance } = await WebAssembly.instantiate(readFileSync(modulePath));
+checkHostExports(module);
 const wasm = instance.exports;
 const width = 128;
 const height = 128;
