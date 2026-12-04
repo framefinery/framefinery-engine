@@ -1017,6 +1017,85 @@ fn av2_wide_one_column_two_row_planar_lossless_uses_inter() {
 }
 
 #[test]
+fn av2_planar_10bit_padding_replicates_each_plane_edge() {
+    for (format_name, visible_planes, coded_planes) in [
+        (
+            "yuv422p10le",
+            [(10, 5), (5, 5), (5, 5)],
+            [(16, 8), (8, 8), (8, 8)],
+        ),
+        (
+            "yuv420p10le",
+            [(10, 6), (5, 3), (5, 3)],
+            [(16, 8), (8, 4), (8, 4)],
+        ),
+        (
+            "yuv444p10le",
+            [(11, 5), (11, 5), (11, 5)],
+            [(16, 8), (16, 8), (16, 8)],
+        ),
+    ] {
+        let format = format_name.parse().expect("valid 10-bit AV2 planar format");
+        let (width, height) = visible_planes[0];
+        let visible = Av2VideoGeometry { width, height };
+        Av2EncodeRequest {
+            params: Av2EncodeParams { frames: 1 },
+            geometry: visible,
+            format,
+        }
+        .validate()
+        .expect("valid visible AV2 geometry");
+
+        let coded = visible.coded();
+        assert_eq!((coded.width, coded.height), coded_planes[0]);
+        let sample = |plane: usize, x: usize, y: usize| {
+            // Distinct component ranges and varied low and high bytes.
+            [
+                (19 + 72 * plane + 11 * y + x) as u8,
+                ((plane + 2 * x + y) % 4) as u8,
+            ]
+        };
+        let mut source = Vec::new();
+        for (plane, &(width, height)) in visible_planes.iter().enumerate() {
+            for y in 0..height {
+                for x in 0..width {
+                    source.extend_from_slice(&sample(plane, x, y));
+                }
+            }
+        }
+
+        let padded = pad_av2_frame_to_geometry(&source, visible, coded, format);
+        assert_eq!(
+            padded.len(),
+            2 * coded_planes
+                .iter()
+                .map(|(width, height)| width * height)
+                .sum::<usize>()
+        );
+        let mut samples = padded.chunks_exact(2);
+        for (plane, ((width, height), (coded_width, coded_height))) in
+            visible_planes.into_iter().zip(coded_planes).enumerate()
+        {
+            let name = ["Y", "U", "V"][plane];
+            for y in 0..coded_height {
+                for x in 0..coded_width {
+                    let expected = sample(plane, x.min(width - 1), y.min(height - 1));
+                    assert_eq!(
+                        samples.next().unwrap(),
+                        expected.as_slice(),
+                        "{format_name} {name} sample ({x}, {y})"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            crop_av2_frame_to_geometry(&padded, coded, visible, format),
+            source
+        );
+    }
+}
+
+#[test]
 fn av2_padded_lossless_inter_follows_planar_tile_layout() {
     let yuv420p10le: PixelFormat = "yuv420p10le".parse().unwrap();
     let yuv422p10le: PixelFormat = "yuv422p10le".parse().unwrap();
