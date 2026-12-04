@@ -96,10 +96,12 @@ class CiValidationTests(unittest.TestCase):
         quick = ("av2_reference_streaming", "vvc_reference_streaming", "prediction_preservation")
         self.assertEqual(ci_validation.CI_REFERENCE_TARGETS, full)
         self.assertEqual(ci_validation.STREAMING_REFERENCE_TARGETS, quick)
-        for targets, count in ((full, 8), (quick, 7)):
+        for targets, count in ((full, 9), (quick, 8)):
             command = ci_validation.reference_session_command(["cargo"], targets)
             actual = tuple(command[index + 1] for index, value in enumerate(command) if value == "--test")
             self.assertEqual(actual, targets)
+            self.assertIn("av2_required_reference_decodes_padded_four_column_chroma",
+                          ci_validation.required_reference_passes(targets))
             self.assertEqual(len(set(ci_validation.required_reference_passes(targets))), count)
         self.assertEqual(set(ci_validation.required_reference_passes(full))
                          - set(ci_validation.required_reference_passes(quick)),

@@ -24,6 +24,7 @@ REFERENCE_SESSION_PASSES = {
         "av2_required_reference_decodes_complete_prefixes_before_flush",
         "av2_required_reference_preserves_newmv_chroma_8_bit",
         "av2_required_reference_preserves_newmv_chroma_10_bit",
+        "av2_required_reference_decodes_padded_four_column_chroma",
         "av2_required_reference_decodes_lossy_coefficient_bank_transitions",
     ),
     "vvc_reference_streaming": ("vvc_required_reference_decodes_complete_prefixes_before_flush",),

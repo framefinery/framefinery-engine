@@ -272,8 +272,25 @@ fn av2_lossless_inter_profile(
         && bounded_wide_tile
         && stream_format.chroma_format == Av2ChromaFormat::Yuv422
         && input_format == PixelFormat::planar_yuv(ChromaSampling::Cs422, stream_format.bit_depth);
-    let padded_planar_layout =
-        (!input_format.is_rgb() && narrow_four_columns) || padded_two_column_422;
+    // The coded 8x8 comparison grid keeps the two vertical 4x4 chroma
+    // transforms aligned through the visible crop. Bound this extension to
+    // one extra block column at the right and at most one extra SB at the bottom.
+    let regular_width = AV2_MVP_SUPERBLOCK_SIZE * 8;
+    let padded_four_column_422 = !aligned
+        && tile_layout.cols == 4
+        && tile_layout.rows == 2
+        && stream_format.chroma_format == Av2ChromaFormat::Yuv422
+        && input_format == stream_format.pixel_format()
+        && tile_layout.regions[0].height == regular_width
+        && (regular_width + AV2_LOSSLESS_ME_BLOCK_SIZE..=regular_width + AV2_MVP_SUPERBLOCK_SIZE)
+            .contains(&tile_layout.regions[tile_layout.cols].height)
+        && tile_layout.regions.chunks_exact(4).all(|row| {
+            row[..3].iter().all(|tile| tile.width == regular_width)
+                && row[3].width == regular_width + AV2_LOSSLESS_ME_BLOCK_SIZE
+        });
+    let padded_planar_layout = (!input_format.is_rgb() && narrow_four_columns)
+        || padded_two_column_422
+        || padded_four_column_422;
     let padded_wide_planar_layout = !input_format.is_rgb()
         && two_column_wide
         && tile_layout.regions[0].width != tile_layout.regions[1].width
