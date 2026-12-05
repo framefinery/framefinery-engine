@@ -429,20 +429,23 @@ def run_case(
     if args.write_recon:
         require_non_empty(recon, "reconstruction", vector.filename, log)
     if args.reference_mode != "off":
-        if not vector.filters:
-            expected_bytes = generate_test_vectors.raw_frame_len(vector) * vector.frames
-            if recon.stat().st_size != expected_bytes:
-                raise SystemExit(f"matrix reconstruction size differs from requested interval: {vector.filename}")
-        if mode == "lossless" and run_validation_set.filters_preserve_source(vector):
+        original = None
+        if mode == "lossless":
             original = vector if use_source_filter or (
                 args.direct_source_files and vector.pattern == "source_file"
             ) else source_path
-            source_status = run_validation_set.validate_lossless_source(original, recon)
-            if source_status is None or source_status[0] != "PASS":
-                raise SystemExit(f"matrix lossless source validation failed: {source_status}; see {relpath(log)}")
+        try:
+            visible, source_status = run_validation_set.validate_visible_reconstruction(vector, recon, original)
+            expected_bytes = generate_test_vectors.raw_frame_len(visible) * visible.frames
+            if recon.stat().st_size != expected_bytes:
+                raise ValueError("reconstruction size differs from the visible output interval")
+            if mode == "lossless" and (source_status is None or source_status[0] != "PASS"):
+                raise ValueError(f"lossless source validation failed: {source_status}")
+        except ValueError as error:
+            raise SystemExit(f"matrix validation failed for {vector.filename}: {error}; see {relpath(log)}") from error
         reference_status = run_validation_set.validate_reference_decode(
             argparse.Namespace(codec=codec, reference_mode=args.reference_mode),
-            output, recon, reference_recon, log, vector,
+            output, recon, reference_recon, log, visible,
         )
         if reference_status is None or reference_status[0] == "FAIL" or (
             args.reference_mode == "required" and reference_status[0] != "PASS"

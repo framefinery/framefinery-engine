@@ -535,15 +535,8 @@ def run_command(
             reference_sha256="n/a",
         )
     recon_sha = sha256_file(recon)
-    transforms = ()
     try:
-        transforms = pixel_transforms(vector)
-        if lossless_source is not None and transforms:
-            lossless_status = validate_lossless_frames(
-                lossless_source, recon, vector, transforms
-            )
-        else:
-            lossless_status = validate_lossless_source(lossless_source, recon)
+        visible, lossless_status = validate_visible_reconstruction(vector, recon, lossless_source)
     except ValueError as error:
         lossless_status = ("FAIL", f"cannot validate filter output: {error}")
     if lossless_status is not None and lossless_status[0] == "FAIL":
@@ -560,7 +553,6 @@ def run_command(
             recon_sha256=recon_sha,
             reference_sha256="n/a",
         )
-    visible = replace(vector, width=transforms[-1].width, height=transforms[-1].height) if transforms else vector
     reference_status = validate_reference_decode(args, output, recon, reference_recon, log, visible)
     if reference_status is not None and reference_status[0] == "FAIL":
         return ValidationResult(
@@ -746,6 +738,20 @@ def validate_lossless_frames(
             if reconstructed.read(output_frame_len) != expected_frame:
                 return ("FAIL", f"lossless reconstruction differs from {source_description} at frame {index}")
     return ("PASS", f"lossless reconstruction matches {source_description}")
+
+
+def validate_visible_reconstruction(
+    vector: generate_test_vectors.TestVector,
+    recon: Path,
+    lossless_source: Path | generate_test_vectors.TestVector | None,
+) -> tuple[generate_test_vectors.TestVector, tuple[str, str] | None]:
+    transforms = pixel_transforms(vector)
+    if not transforms:
+        return vector, validate_lossless_source(lossless_source, recon)
+    visible = replace(vector, width=transforms[-1].width, height=transforms[-1].height)
+    status = (validate_lossless_frames(lossless_source, recon, vector, transforms)
+              if lossless_source is not None else None)
+    return visible, status
 
 
 def validate_lossless_source(

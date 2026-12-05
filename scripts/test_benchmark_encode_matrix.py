@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 import io
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import benchmark_encode_matrix
+import generate_test_vectors
+import run_validation_set
 
 
 class BenchmarkEncodeMatrixTests(unittest.TestCase):
@@ -114,6 +118,69 @@ class PooledPsnrTests(unittest.TestCase):
                 self.measure(bytes(12), bytes(size))
         output = self.measure(bytes(12), bytes(12))
         self.assertEqual(output["all"], dict(sse=0, samples=12, psnr_db="inf"))
+
+
+class MatrixReferenceSourceTests(unittest.TestCase):
+    def setUp(self):
+        storage = TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.root = Path(storage.name)
+        self.raw = bytes((0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 20, 21))
+        self.source = self.root / "source.raw"
+        self.source.write_bytes(self.raw)
+        self.vector = generate_test_vectors.TestVector(
+            name="visible", width=4, height=2, frames=1, fmt="yuv420p8",
+            pattern="source_file", fps="30", source_path=self.source, source=None,
+            crop_x=None, crop_y=None, lossless=True, codecs=None, filters=("crop=x=2:y=0:w=2:h=2",),
+        )
+        self.args = SimpleNamespace(
+            frames=None, ff=Path("/fixture/ff"), reference_mode="required", direct_source_files=True,
+            av2_gop=-1, vvc_gop=-1, vvc_fast_search="lossless-speed", write_recon=True,
+            av2_stats_dir=None, vvc_stats_dir=None, cleanup_output=False, cleanup_recon=False,
+            pooled_psnr=False, av2_lossy_qp=24, vvc_lossy_qp=24,
+        )
+        self.stock = []
+
+    def case(self, vector, recon_bytes, expected_shape, mode="lossless"):
+        def encode(command, **kwargs):
+            Path(command[command.index("--recon") + 1]).write_bytes(recon_bytes)
+            Path(command[command.index("--encode") + 1].split(":", 1)[1]).write_bytes(recon_bytes)
+            return SimpleNamespace(returncode=0, stdout="frame: psnr_all=inf")
+
+        def decode(args, output, recon, reference, log, visible):
+            self.assertEqual((visible.width, visible.height), expected_shape)
+            reference.write_bytes(output.read_bytes())
+            self.assertEqual(recon.read_bytes(), reference.read_bytes())
+            self.stock.append(args.codec)
+            return "PASS", "test stock matches"
+
+        with (patch.object(benchmark_encode_matrix.subprocess, "run", side_effect=encode),
+              patch.object(run_validation_set, "validate_reference_decode", side_effect=decode)):
+            return benchmark_encode_matrix.run_case(
+                SimpleNamespace(sources={}), vector, "vvc", mode, self.root, self.root, self.args, {},
+            )
+
+    def test_required_matrix_identity_passes_and_wrong_crop_fails(self):
+        identity = replace(self.vector, filters=("identity",))
+        self.assertEqual(self.case(identity, self.raw, (4, 2))["reference_status"], "PASS")
+        wrong = bytes((0, 1, 4, 5, 10, 20))
+        with self.assertRaisesRegex(SystemExit, "transformed source at frame 1"):
+            self.case(self.vector, wrong, (2, 2))
+        self.assertEqual(self.stock, ["vvc"])
+
+    def test_required_matrix_uses_visible_geometry_and_actual_source_kind(self):
+        expected = bytes((2, 3, 6, 7, 11, 21))
+        self.assertEqual(self.case(self.vector, expected, (2, 2))["reference_status"], "PASS")
+        self.case(self.vector, expected, (2, 2), mode="lossy")
+        y4m = self.root / "source.y4m"
+        y4m.write_bytes(b"YUV4MPEG2 W4 H2 F30:1 Ip C420\nFRAME\n" + self.raw)
+        self.case(replace(self.vector, source_path=y4m), expected, (2, 2))
+        self.args.direct_source_files = False
+        with patch.object(benchmark_encode_matrix, "source_path_for_vector", return_value=self.source):
+            self.case(replace(self.vector, pattern="source_y4m_convert", source_path=y4m), expected, (2, 2))
+        generated = replace(self.vector, pattern="gradient", source_path=None)
+        frame = run_validation_set.source_filter_pattern_frame(generated, 0)
+        self.case(generated, bytes(frame[i] for i in (2, 3, 6, 7, 9, 11)), (2, 2))
 
 
 if __name__ == "__main__":
