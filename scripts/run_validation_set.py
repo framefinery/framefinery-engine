@@ -920,6 +920,8 @@ def validate_reference_decode(
     reference_recon: Path,
     log: Path,
     vector: generate_test_vectors.TestVector,
+    *,
+    expected_reconstruction: tuple[int, str] | None = None,
 ) -> tuple[str, str] | None:
     if args.reference_mode == "off":
         return None
@@ -936,12 +938,25 @@ def validate_reference_decode(
         str(reference_recon),
         "--no-build",
     ]
+    limits = {}
+    if expected_reconstruction is not None and os.name == "posix":
+        import resource
+
+        def limit_output() -> None:
+            size = expected_reconstruction[0]
+            soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (
+                size if soft == resource.RLIM_INFINITY else min(size, soft), hard,
+            ))
+
+        limits["preexec_fn"] = limit_output
     process = subprocess.run(
         command,
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        **limits,
     )
     with log.open("a") as file:
         file.write("\n\n")
@@ -962,12 +977,14 @@ def validate_reference_decode(
         return ("FAIL", "reference decoder reported invalid or unspecified profile/level")
     if reference_recon.stat().st_size == 0:
         return ("FAIL", "reference decoder returned success but reconstruction is empty")
+    if expected_reconstruction is not None and reference_recon.stat().st_size != expected_reconstruction[0]:
+        return ("FAIL", "reference reconstruction size differs from the pinned internal reconstruction")
 
     normalized_status = normalize_reference_reconstruction(vector, reference_recon, log)
     if normalized_status is not None and normalized_status[0] == "FAIL":
         return normalized_status
 
-    internal_sha = sha256_file(internal_recon)
+    internal_sha = expected_reconstruction[1] if expected_reconstruction is not None else sha256_file(internal_recon)
     reference_sha = sha256_file(reference_recon)
     if internal_sha != reference_sha:
         return (

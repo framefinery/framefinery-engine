@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import replace
+import errno
+import hashlib
 import io
 import json
 import math
@@ -20,6 +22,7 @@ from unittest.mock import patch
 
 import benchmark_encode_matrix
 import generate_test_vectors
+import matrix_reconstruction
 import run_validation_set
 import qualified_campaign
 
@@ -64,6 +67,65 @@ class BenchmarkEncodeMatrixTests(unittest.TestCase):
         markdown = benchmark_encode_matrix.markdown_report(report, skipped=0)
         self.assertIn("CLI wall seconds and derived FPS", markdown)
         self.assertIn("outside this interval", markdown)
+
+
+def fail_receipt_after_partial_write(_receipt, output, **_kwargs):
+    output.write('{"incomplete":')
+    output.flush()
+    raise OSError(errno.ENOSPC, "simulated full filesystem during receipt write")
+
+
+class MatrixReceiptTests(unittest.TestCase):
+    def test_failed_write_and_existing_receipt_never_publish_partial_content(self):
+        with TemporaryDirectory() as storage:
+            path = Path(storage) / "result.json"
+            with patch.object(matrix_reconstruction.json, "dump", side_effect=fail_receipt_after_partial_write):
+                with self.assertRaisesRegex(OSError, "simulated full filesystem"):
+                    matrix_reconstruction.write_receipt(path, {"value": "new"})
+            self.assertEqual(list(path.parent.iterdir()), [])
+            original = b'{"value":"existing"}\n'
+            path.write_bytes(original)
+            with self.assertRaises(FileExistsError):
+                matrix_reconstruction.write_receipt(path, {"value": "replacement"})
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+
+@unittest.skipUnless(shutil.which("zstd"), "zstd is unavailable")
+class MatrixReconstructionArchiveTests(unittest.TestCase):
+    def test_pin_is_restorable_and_incompressible_guard_keeps_raw(self):
+        with TemporaryDirectory() as storage:
+            raw = Path(storage) / "internal.yuv"
+            contents = b"01234" * (1 << 15)
+            expected = hashlib.sha256(contents).hexdigest()
+            raw.write_bytes(contents)
+            with patch.object(matrix_reconstruction.shutil, "disk_usage",
+                              return_value=SimpleNamespace(free=matrix_reconstruction.RESERVE_BYTES + 10)):
+                with self.assertRaisesRegex(ValueError, "exceeded the bound"):
+                    matrix_reconstruction.archive_for_reference(raw, len(contents), expected, shutil.which("zstd"))
+            self.assertEqual(raw.read_bytes(), contents)
+            self.assertEqual(list(Path(storage).iterdir()), [raw])
+            archive = matrix_reconstruction.archive_for_reference(raw, len(contents), expected, shutil.which("zstd"))
+            self.assertFalse(raw.exists())
+            info = json.loads(archive.with_suffix(".zst.json").read_text())
+            self.assertEqual(info["raw_sha256"], expected)
+            self.assertEqual(info["archive_sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertEqual(subprocess.check_output([shutil.which("zstd"), "-qdc", archive]), contents)
+
+    def test_archive_receipt_failure_preserves_raw_and_verified_archive(self):
+        with TemporaryDirectory() as storage:
+            raw = Path(storage) / "internal.yuv"
+            contents = b"exact reconstructed pixels" * 4096
+            raw.write_bytes(contents)
+            with patch.object(matrix_reconstruction.json, "dump", side_effect=fail_receipt_after_partial_write):
+                with self.assertRaisesRegex(OSError, "simulated full filesystem"):
+                    matrix_reconstruction.archive_for_reference(
+                        raw, len(contents), hashlib.sha256(contents).hexdigest(), shutil.which("zstd"),
+                    )
+            archive = raw.with_suffix(".yuv.zst")
+            self.assertEqual(raw.read_bytes(), contents)
+            self.assertEqual(subprocess.check_output([shutil.which("zstd"), "-qdc", archive]), contents)
+            self.assertEqual(set(raw.parent.iterdir()), {raw, archive})
 
 
 class PooledPsnrTests(unittest.TestCase):

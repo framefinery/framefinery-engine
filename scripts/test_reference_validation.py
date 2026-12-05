@@ -1,6 +1,7 @@
 """A decoder exit status alone must not establish stream conformance."""
 from argparse import Namespace
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,17 +17,19 @@ def generated_pattern_bytes(vector):
 
 
 class ReferenceValidationTests(unittest.TestCase):
-    def check_decoder(self, returncode, diagnostic, reference=b"pixels"):
+    def check_decoder(self, returncode, diagnostic, reference=b"pixels", *, expected=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             internal, decoded = root / "internal.yuv", root / "decoded.yuv"
-            internal.write_bytes(b"pixels")
+            if expected is None:
+                internal.write_bytes(b"pixels")
             decoded.write_bytes(reference)
             with patch("run_validation_set.subprocess.run", return_value=
                        subprocess.CompletedProcess([], returncode, stdout=diagnostic)):
                 return run_validation_set.validate_reference_decode(
                     Namespace(codec="vvc", reference_mode="required"), root / "stream.vvc",
-                    internal, decoded, root / "decode.log", Namespace(fmt="yuv420p8"))
+                    internal, decoded, root / "decode.log", Namespace(fmt="yuv420p8"),
+                    expected_reconstruction=expected)
 
     def test_unknown_level_fails_despite_matching_pixels(self):
         self.assertEqual(self.check_decoder(0, "Warning: Level set to none, invalid or unknown value\n")[0], "FAIL")
@@ -45,6 +48,12 @@ class ReferenceValidationTests(unittest.TestCase):
 
     def test_success_requires_matching_pixels_and_valid_diagnostics(self):
         self.assertEqual(self.check_decoder(0, "POC 0 I-SLICE\n")[0], "PASS")
+
+    def test_pinned_reconstruction_checks_stock_after_internal_retirement(self):
+        pin = (6, hashlib.sha256(b"pixels").hexdigest())
+        self.assertEqual(self.check_decoder(0, "", expected=pin)[0], "PASS")
+        self.assertIn("size differs", self.check_decoder(0, "", b"pixel", expected=pin)[1])
+        self.assertIn("checksum differs", self.check_decoder(0, "", b"pixe1s", expected=pin)[1])
 
     def vector(self, fmt, pattern, frames=1):
         return generate_test_vectors.TestVector(

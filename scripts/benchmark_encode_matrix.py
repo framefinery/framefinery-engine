@@ -22,6 +22,7 @@ from typing import Any
 
 import encode_tradeoff
 import generate_test_vectors
+import matrix_reconstruction
 import reference_tools
 import run_validation_set
 
@@ -133,6 +134,9 @@ def main() -> int:
         help="load an existing JSON report and re-emit JSON/Markdown without encoding",
     )
     args = parser.parse_args()
+    args.bounded_reconstruction = all((
+        args.six_stream_gate, args.cleanup_recon, args.cleanup_output, args.cleanup_vectors,
+    ))
 
     if args.six_stream_gate:
         if (args.set != SIX_STREAM_SET or args.codec or args.mode or args.frames or args.limit
@@ -186,6 +190,7 @@ def main() -> int:
     results: list[dict[str, Any]] = []
     skipped = 0
     cases = matrix_cases(vector_set.vectors, codecs, modes)
+    canonical_cases = cases
     if args.six_stream_gate:
         from qualified_campaign import SCREEN
 
@@ -201,6 +206,8 @@ def main() -> int:
             raise SystemExit("six-stream manifest changed during preflight")
         if any((args.out_dir / f"{run_name}{suffix}").exists() for suffix in (".json", ".md")):
             parser.error("--six-stream-gate requires a fresh output name")
+        if args.bounded_reconstruction:
+            cases = [case for vector in vector_set.vectors for case in matrix_cases([vector], codecs, modes)]
     run_dir.mkdir(parents=True, exist_ok=not args.six_stream_gate)
     log_dir.mkdir(parents=True, exist_ok=True)
 
@@ -234,6 +241,11 @@ def main() -> int:
             )
             apply_baseline_delta(result, baseline)
             results.append(result)
+            if args.bounded_reconstruction and (
+                case_index == total_cases or cases[case_index][2] != vector
+            ):
+                cleanup_cached_vector_artifacts(args, generated_source_cache)
+                generated_source_cache.clear()
             delta = delta_label(result)
             print(
                 "  bytes={bytes} bitrate_kbps={bitrate} fps={fps:.2f} psnr={psnr}{delta}".format(
@@ -246,8 +258,14 @@ def main() -> int:
                 flush=True,
             )
     finally:
-        cleanup_cached_vector_artifacts(args, generated_source_cache)
+        if not args.bounded_reconstruction:
+            cleanup_cached_vector_artifacts(args, generated_source_cache)
     skipped = count_skipped(vector_set, codecs, modes, args.limit)
+    execution_order = None
+    if args.bounded_reconstruction:
+        execution_order = [(row["codec"], row["mode_key"], row["vector"]) for row in results]
+        by_key = dict(zip(execution_order, results))
+        results = [by_key[(codec, mode, vector.name)] for codec, mode, vector in canonical_cases]
     apply_av2_parity_gaps(results)
     if decoder_pins and decoder_pins != required_decoder_pins(codecs):
         raise SystemExit("required matrix decoder changed during the run")
@@ -274,7 +292,7 @@ def main() -> int:
         "results": results,
     }
     if args.six_stream_gate:
-        validate_matrix_rows(results, cases, required_reference=True)
+        validate_matrix_rows(results, canonical_cases, required_reference=True)
         source_pins: dict[str, str] = {}
         for row in results:
             source_sha = row["pooled_psnr"]["source_samples_sha256"]
@@ -283,6 +301,8 @@ def main() -> int:
         if any(sha256_file(Path(path)) != pin for path, pin in gate_pins.items()):
             raise SystemExit("six-stream manifest or encoder changed during the run")
         report["six_stream_gate"] = {"inputs_sha256": gate_pins}
+        if execution_order is not None:
+            report["six_stream_gate"]["execution_order"] = execution_order
     write_report_files(report, args.out_dir, skipped)
     if skipped:
         print(f"skipped {skipped} unsupported codec/vector/mode combination(s)")
@@ -404,9 +424,21 @@ def run_case(
     generated_source_cache: dict[tuple[Any, ...], Path],
 ) -> dict[str, Any]:
     strict_six_stream = getattr(args, "six_stream_gate", False)
+    bounded_reconstruction = getattr(args, "bounded_reconstruction", False)
     if args.frames is not None and args.frames != vector.frames:
         vector = replace(vector, frames=args.frames)
     use_source_filter = should_use_source_filter(vector)
+    scratch_vector_dir = run_dir / "vectors" if bounded_reconstruction else None
+    if bounded_reconstruction:
+        raw_bytes = generate_test_vectors.raw_frame_len(vector) * vector.frames
+        cached_vector = generated_source_cache.get(source_cache_key(vector))
+        creates_vector = vector.pattern != "source_file" and (
+            cached_vector is None or not cached_vector.exists()
+        )
+        try:
+            matrix_reconstruction.require_free(run_dir, raw_bytes * (2 if creates_vector else 1))
+        except ValueError as error:
+            raise SystemExit(f"six-stream storage admission failed for {vector.name}: {error}") from error
     source_path: Path | None = None
     if not use_source_filter:
         source_path = source_path_for_vector(
@@ -414,6 +446,7 @@ def run_case(
             vector,
             args,
             generated_source_cache,
+            scratch_vector_dir=scratch_vector_dir,
         )
     source_before = source_path.stat() if strict_six_stream else None
     if (source_before is not None and source_path.suffix.lower() != ".y4m"
@@ -436,6 +469,20 @@ def run_case(
         av2_stats_path.unlink(missing_ok=True)
     if vvc_stats_path is not None:
         vvc_stats_path.unlink(missing_ok=True)
+
+    storage_log = case_dir / f"{stem}.storage.jsonl"
+    storage_phases = []
+    owned = {"bitstream": output, "internal": recon, "stock": reference_recon}
+    if scratch_vector_dir is not None and source_path.is_relative_to(scratch_vector_dir):
+        owned["derived_input"] = source_path
+
+    def observe_storage(phase: str) -> None:
+        if bounded_reconstruction:
+            storage_phases.append(matrix_reconstruction.observe_storage(storage_log, phase, owned))
+
+    def observe_archive(path: Path) -> None:
+        owned["internal_archive"] = path
+        observe_storage("archive-verified-before-internal-retirement")
 
     command = [str(args.ff), "encode"]
     if use_source_filter:
@@ -483,6 +530,7 @@ def run_case(
         env = env or os.environ.copy()
         env["FRAMEFINERY_VVC_STATS"] = str(vvc_stats_path)
 
+    observe_storage("before-encode")
     start = time.perf_counter()
     process = subprocess.run(
         command,
@@ -494,6 +542,7 @@ def run_case(
     )
     elapsed = time.perf_counter() - start
     log.write_text(f"$ {shlex.join(command)}\n\n{process.stdout}")
+    observe_storage("after-encode")
     if process.returncode != 0:
         print(process.stdout, file=sys.stderr, end="")
         raise SystemExit(
@@ -510,6 +559,8 @@ def run_case(
                              f"see {relpath(log)}")
     require_non_empty(output, "bitstream", vector.filename, log)
     reference_status = None
+    pooled_psnr = None
+    archive = None
     if args.write_recon:
         require_non_empty(recon, "reconstruction", vector.filename, log)
     if args.reference_mode != "off":
@@ -527,10 +578,28 @@ def run_case(
                 raise ValueError(f"lossless source validation failed: {source_status}")
         except ValueError as error:
             raise SystemExit(f"matrix validation failed for {vector.filename}: {error}; see {relpath(log)}") from error
+        reference_expectation = {}
+        if bounded_reconstruction:
+            pooled_psnr = checked_pooled_psnr(vector, source_path, recon, log)
+            digest = pooled_psnr["reconstruction_sha256"]
+            reference_expectation["expected_reconstruction"] = (expected_bytes, digest)
+            if matrix_reconstruction.available_bytes(case_dir) < expected_bytes + matrix_reconstruction.RESERVE_BYTES:
+                zstd = shutil.which("zstd")
+                if zstd is None:
+                    raise SystemExit("bounded six-stream reconstruction requires zstd on PATH")
+                try:
+                    archive = matrix_reconstruction.archive_for_reference(
+                        recon, expected_bytes, digest, zstd, before_retire=observe_archive,
+                    )
+                    matrix_reconstruction.require_free(case_dir, expected_bytes)
+                except (OSError, ValueError) as error:
+                    raise SystemExit(f"matrix reconstruction archival failed: {error}; see {relpath(log)}") from error
+        observe_storage("before-stock-decode")
         reference_status = run_validation_set.validate_reference_decode(
             argparse.Namespace(codec=codec, reference_mode=args.reference_mode),
-            output, recon, reference_recon, log, visible,
+            output, recon, reference_recon, log, visible, **reference_expectation,
         )
+        observe_storage("after-stock-decode")
         if reference_status is None or reference_status[0] == "FAIL" or (
             args.reference_mode == "required" and reference_status[0] != "PASS"
         ):
@@ -544,7 +613,10 @@ def run_case(
     fps = vector.frames / elapsed if elapsed > 0.0 else math.inf
     bitstream_size = output.stat().st_size
     bitstream_sha256 = sha256_file(output)
-    recon_sha256 = sha256_file(recon) if args.write_recon else "n/a"
+    if archive is not None:
+        recon_sha256 = pooled_psnr["reconstruction_sha256"]
+    else:
+        recon_sha256 = sha256_file(recon) if args.write_recon else "n/a"
     source_fps = source_fps_value(vector.fps)
     duration_seconds = vector.frames / source_fps if source_fps is not None else None
     bitrate_kbps = (
@@ -572,14 +644,12 @@ def run_case(
         "bitstream_sha256": bitstream_sha256,
         "recon_sha256": recon_sha256,
         "reference_status": reference_status[0] if reference_status else None,
-        "reference_sha256": sha256_file(reference_recon) if reference_recon.exists() else None,
+        "reference_sha256": (pooled_psnr["reconstruction_sha256"] if bounded_reconstruction else
+                             sha256_file(reference_recon) if reference_recon.exists() else None),
         "log": str(relpath(log)),
     }
     if args.pooled_psnr:
-        try:
-            result["pooled_psnr"] = measure_pooled_psnr(vector, source_path, recon)
-        except (OSError, ValueError) as error:
-            raise SystemExit(f"pooled PSNR failed for {vector.filename}: {error}; see {relpath(log)}") from error
+        result["pooled_psnr"] = pooled_psnr or checked_pooled_psnr(vector, source_path, recon, log)
         if result["pooled_psnr"]["reconstruction_sha256"] != recon_sha256:
             raise SystemExit(f"reconstruction changed during pooled PSNR: {vector.filename}")
     if source_before is not None:
@@ -596,10 +666,31 @@ def run_case(
     if vvc_stats_path is not None:
         require_non_empty(vvc_stats_path, "VVC stats", vector.filename, log)
         result["vvc_stats"] = str(relpath(vvc_stats_path))
+    if bounded_reconstruction:
+        allocation = [row["owned_allocated_bytes"] for row in storage_phases]
+        result.update(
+            reconstruction_bytes=expected_bytes,
+            reference_bytes=reference_recon.stat().st_size,
+            storage=dict(observations=str(relpath(storage_log)),
+                         max_sampled_owned_allocated_bytes=None if None in allocation else max(allocation),
+                         max_sampled_owned_logical_bytes=max(row["owned_logical_bytes"] for row in storage_phases),
+                         min_sampled_filesystem_free_bytes=min(row["filesystem_free_bytes"] for row in storage_phases)),
+        )
+        matrix_reconstruction.write_receipt(case_dir / f"{stem}.accepted.json", result)
     cleanup_success_artifacts(args, output, recon)
     if args.reference_mode != "off" and args.cleanup_recon:
         reference_recon.unlink(missing_ok=True)
+    if archive is not None:
+        archive.unlink()
+        matrix_reconstruction.sync_directory(archive.parent)
     return result
+
+
+def checked_pooled_psnr(vector, source_path, recon, log):
+    try:
+        return measure_pooled_psnr(vector, source_path, recon)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"pooled PSNR failed for {vector.filename}: {error}; see {relpath(log)}") from error
 
 
 def codec_stats_path_for_case(
@@ -624,13 +715,15 @@ def source_path_for_vector(
     vector: generate_test_vectors.TestVector,
     args: argparse.Namespace,
     generated_source_cache: dict[tuple[Any, ...], Path],
+    *,
+    scratch_vector_dir: Path | None = None,
 ) -> Path:
     if args.direct_source_files and vector.pattern == "source_file" and vector.source_path:
         return source_file_path(vector)
     cache_key = source_cache_key(vector)
     if cache_key in generated_source_cache and generated_source_cache[cache_key].exists():
         return generated_source_cache[cache_key]
-    path = args.vector_dir / vector.filename
+    path = (scratch_vector_dir or args.vector_dir) / vector.filename
     generated_source_cache[cache_key] = path
     try:
         generate_test_vectors.write_vector_file(vector, vector_set.sources, path)

@@ -76,7 +76,19 @@ source/internal/stock equality for lossless, and internal/stock equality plus
 pooled and per-plane SSE/PSNR for lossy. The report pins the selected source
 samples, manifest, executable and stock decoders. Its diagnostic CLI timings
 include reconstruction output. Stock decoding and quality measurement run
-after the timed CLI command. Results and logs go under
+after the timed CLI command. The command processes all four conditions for a
+source before retiring its converted raw input. When free space cannot hold
+both regular reconstructions with 512 MiB of reserve, it uses `zstd` from
+`PATH` to archive the internal reconstruction under a live size bound. It
+verifies the full archive round trip before removing the regular internal
+file, then checks the required stock output against the pinned length and
+SHA-256. Every accepted row leaves an individual result before cleanup. The
+storage observations record bytes owned by that row and filesystem free space
+at each completed phase. Cases that archive the internal output also leave an
+archive receipt. A failed validation keeps the archive and any stock output.
+To recover the internal pixels, decode the retained archive with
+`zstd -dc` to a new file with enough space and verify its length and SHA-256
+against the archive receipt. Results and logs go under
 `verification/generated/six_stream_checkpoint/`. Per-row resource,
 latency, actual prediction use and matched baseline decisions below still
 require their own reviewed evidence.
