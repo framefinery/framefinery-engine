@@ -63,6 +63,25 @@ reuse and resets where supported; distinguish inherited capability gaps from
 preservation. Header labels or a P picture summary alone do not establish block
 prediction or its compression benefit.
 
+Run the strict six-original functional matrix with the registered input files
+and both pinned stock decoders available.
+
+```sh
+make six-stream-checkpoint AOMCTC_ROOT=/path/to/aomctc
+```
+
+This command requires all 24 codec/mode/source conditions from the committed
+manifest. It checks the encoder-reported settings, native frame counts,
+source/internal/stock equality for lossless, and internal/stock equality plus
+pooled and per-plane SSE/PSNR for lossy. The report pins the selected source
+samples, manifest, executable and stock decoders. Its diagnostic CLI timings
+include reconstruction output. Stock decoding and quality measurement run
+after the timed CLI command. Results and logs go under
+`verification/generated/six_stream_checkpoint/`. Per-row resource,
+latency, actual prediction use and matched baseline decisions below still
+require their own reviewed evidence.
+
+
 Freeze the following before long runs and present the preflight for review:
 
 - Parent and fixed campaign baseline revisions, candidate revision/diff,
@@ -177,7 +196,7 @@ user-requested browser recordings. Clean only disposable outputs.
 
    ```sh
    make ci package-verify clippy-perf
-   make pre-release-validation AOMCTC_ROOT=/path/to/aomctc PRE_RELEASE_REFERENCE_MODE=required
+   make pre-release-checkpoint AOMCTC_ROOT=/path/to/aomctc PRE_RELEASE_REFERENCE_MODE=required
    ```
 
    The prerelease target also needs every external file declared by
@@ -474,13 +493,16 @@ validate it, removes successful bitstreams and reconstructions, and prints
 filesystem usage before and after the run. Set `RELEASE_AOMCTC_FRAMES=130` for
 the full declared local release-candidate pass.
 
-The full local pre-release checkpoint is:
+Run the combined local pre-release and strict six-stream checkpoint with:
 
 ```sh
-make pre-release-validation AOMCTC_ROOT=/path/to/aomctc
+make pre-release-checkpoint AOMCTC_ROOT=/path/to/aomctc
 ```
 
-That target uses predictive GOP (`gop=-1`) for AV2 and VVC, required reference
+This runs `pre-release-validation` first, then requires the separate
+`six-stream-checkpoint`. The independently callable `pre-release-validation`
+retains its normal AV2 QP24 and VVC QP19 defaults, including its six-vector
+matrix. That target uses predictive GOP (`gop=-1`) for AV2 and VVC, required reference
 decoding by default, the full geometry sweep, unusual geometry,
 `regression`, `multictu-regression`, the full AOM CTC A5/B2 streams, and the
 full six-vector screen-content matrix. Supply the original

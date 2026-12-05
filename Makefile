@@ -268,7 +268,7 @@ CODE_BROWSER_PROFILE_FLAG := $(if $(strip $(CODE_BROWSER_PROFILE_JSON)),--profil
 GEOMETRY_SWEEP_AV2_SETTINGS_FLAG := $(foreach setting,$(GEOMETRY_SWEEP_AV2_SETTINGS),--setting $(setting))
 GPROF_PROFILE_SETTINGS_FLAG := $(foreach setting,$(GPROF_PROFILE_SETTINGS),--set "$(setting)")
 
-.PHONY: help check-tools fmt fmt-check check feature-matrix dead-code-audit dependency-audit clippy-perf test doc api-docs api-docs-strict package-list build debug run code-browser wasm-check wasm-build wasm-screen-demo reference-list reference-setup test-vector-sets test-vectors validate-set validate-release-aomctc pre-release-validation release-performance-table release-score compare-compression benchmark-encode-matrix benchmark-external-encoders benchmark-external-driver-list bench-av2-micro bench-vvc-micro build-pgo llvm-vector-remarks profile-hotspots profile-vvc-hotspots summarize-hotspots summarize-vvc-hotspots validate-geometry-sweep profile-av2-i-lossless regression clean release-check ci ci-encode-smoke
+.PHONY: help check-tools fmt fmt-check check feature-matrix dead-code-audit dependency-audit clippy-perf test doc api-docs api-docs-strict package-list build debug run code-browser wasm-check wasm-build wasm-screen-demo reference-list reference-setup test-vector-sets test-vectors validate-set validate-release-aomctc pre-release-validation six-stream-checkpoint pre-release-checkpoint release-performance-table release-score compare-compression benchmark-encode-matrix benchmark-external-encoders benchmark-external-driver-list bench-av2-micro bench-vvc-micro build-pgo llvm-vector-remarks profile-hotspots profile-vvc-hotspots summarize-hotspots summarize-vvc-hotspots validate-geometry-sweep profile-av2-i-lossless regression clean release-check ci ci-encode-smoke
 
 help:
 	@printf '%s\n' \
@@ -324,6 +324,10 @@ help:
 		'                         Uses RELEASE_AOMCTC_FRAMES=50 by default and cleans artifacts' \
 		'  make pre-release-validation AOMCTC_ROOT=/path/to/aomctc' \
 		'                         Run full predictive pre-release validation and write one Markdown checkpoint' \
+		'  make six-stream-checkpoint AOMCTC_ROOT=/path/to/aomctc' \
+		'                         Validate the full six-original lossless/QP24 matrix with required stock decoders' \
+		'  make pre-release-checkpoint AOMCTC_ROOT=/path/to/aomctc' \
+		'                         Run pre-release validation followed by the strict six-stream checkpoint' \
 		'  make compare-compression' \
 		'                         Compare FrameFinery and reference encoder sizes' \
 		'                         Uses CODEC=av2 COMPRESSION_SET=$(VALIDATION_SET)' \
@@ -501,6 +505,17 @@ validate-release-aomctc: build
 pre-release-validation: $(if $(PRE_RELEASE_QUALIFIED_CAMPAIGN),,build)
 	@test -n "$(AOMCTC_ROOT)" || { printf '%s\n' 'error: AOMCTC_ROOT=/path/to/aomctc is required'; exit 2; }
 	AOMCTC_ROOT="$(AOMCTC_ROOT)" $(PYTHON) scripts/prerelease_validation.py --ff "$(abspath $(BUILD_BINARY))" --aomctc-root "$(AOMCTC_ROOT)" --set-dir "$(VALIDATION_SET_DIR)" --vector-dir "$(VALIDATION_OUT_DIR)" --encoded-dir "$(VALIDATION_ENCODED_DIR)" --validation-log-dir "$(VALIDATION_LOG_DIR)" --out-dir "$(PRE_RELEASE_OUT_DIR)" --reference-mode "$(PRE_RELEASE_REFERENCE_MODE)" --av2-lossy-qp "$(RELEASE_AOMCTC_AV2_LOSSY_QP)" --vvc-lossy-qp "$(RELEASE_AOMCTC_VVC_LOSSY_QP)" --vvc-fast-search "$(ENCODE_MATRIX_VVC_FAST_SEARCH)" --six-vector-set "$(PRE_RELEASE_SIX_VECTOR_SET)" $(PRE_RELEASE_RUN_FLAG) $(PRE_RELEASE_SIX_VECTOR_BASELINE_FLAG) $(if $(PRE_RELEASE_QUALIFIED_CAMPAIGN),--qualified-campaign "$(PRE_RELEASE_QUALIFIED_CAMPAIGN)") $(if $(PRE_RELEASE_CAMPAIGN_SHA256),--campaign-sha256 "$(PRE_RELEASE_CAMPAIGN_SHA256)")
+
+
+define six-stream-checkpoint-command
+AOMCTC_ROOT="$(AOMCTC_ROOT)" $(PYTHON) scripts/benchmark_encode_matrix.py release-six-vectors-full --six-stream-gate --ff "$(abspath $(BUILD_BINARY))" --set-dir "$(VALIDATION_SET_DIR)" --vector-dir "$(VALIDATION_OUT_DIR)" --out-dir verification/generated/six_stream_checkpoint --cleanup-recon --cleanup-output --cleanup-vectors
+endef
+
+six-stream-checkpoint: build
+	$(six-stream-checkpoint-command)
+
+pre-release-checkpoint: pre-release-validation
+	$(six-stream-checkpoint-command)
 
 compare-compression: build
 	$(REFERENCE_ENV) $(PYTHON) scripts/compare_reference_compression.py --ff "$(abspath $(BUILD_BINARY))" --codec "$(CODEC)" "$(COMPRESSION_SET)" --set-dir "$(VALIDATION_SET_DIR)" --vector-dir "$(VALIDATION_OUT_DIR)" --out-dir "$(COMPRESSION_OUT_DIR)" --log-dir "$(COMPRESSION_LOG_DIR)" $(COMPRESSION_LIMIT_FLAG) $(COMPRESSION_REFERENCE_BACKEND_FLAG) $(COMPRESSION_REFERENCE_PRESET_FLAG) $(COMPRESSION_REFERENCE_THREADS_FLAG) $(COMPRESSION_AVM_TILE_COLUMNS_FLAG) $(COMPRESSION_AVM_TILE_ROWS_FLAG) $(COMPRESSION_REFERENCE_ARGS_FLAG) $(COMPRESSION_SETTINGS_FLAG) $(COMPRESSION_QP_FLAG) $(COMPRESSION_REFRESH_REFERENCE_FLAG) $(COMPRESSION_DIRECT_SOURCE_FILES_FLAG)

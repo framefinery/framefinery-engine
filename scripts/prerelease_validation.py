@@ -7,7 +7,6 @@ import argparse
 from hashlib import sha256
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -479,31 +478,15 @@ def load_matrix(args: argparse.Namespace, matrix_path: Path, decoders: dict, app
         raise ValueError("six-vector matrix identity or settings differ from the requested run")
 
     vectors = benchmark_encode_matrix.load_vector_set(args.six_vector_set, args.set_dir).vectors
-    expected_rows = []
+    cases = []
     for codec in CODECS:
         for mode in MODES:
-            rows = [
-                (codec, mode, vector.name, vector.filename, vector.fmt, vector.width, vector.height, vector.frames)
-                for vector in vectors
-                if benchmark_encode_matrix.vector_enabled_for_codec(vector, codec)
-                and benchmark_encode_matrix.mode_supported(vector, codec, mode)
-            ]
+            rows = benchmark_encode_matrix.matrix_cases(vectors, (codec,), (mode,))
             if not rows:
                 raise ValueError(f"six-vector matrix selected no {codec} {mode} cases")
-            expected_rows.extend(rows)
-    keys = ("codec", "mode_key", "vector", "filename", "format", "width", "height", "frames")
-    results = report["results"]
-    if ([tuple(row[key] for key in keys) for row in results] != expected_rows
-            or any(type(row["bytes"]) is not int or row["bytes"] <= 0 for row in results)):
-        raise ValueError("six-vector matrix lacks exact nonempty coverage")
-    for row in results:
-        for field in ("bitstream_sha256", "recon_sha256"):
-            if re.fullmatch(r"[0-9a-f]{64}", row.get(field, "")) is None:
-                raise ValueError(f"six-vector matrix row lacks {field}: {row['vector']}")
-        if args.reference_mode == "required" and (
-            row.get("reference_status") != "PASS" or row.get("reference_sha256") != row["recon_sha256"]
-        ):
-            raise ValueError(f"six-vector matrix row lacks matching required reference: {row['vector']}")
+            cases.extend(rows)
+    benchmark_encode_matrix.validate_matrix_rows(report["results"], cases,
+                                                 required_reference=args.reference_mode == "required")
     return report
 
 

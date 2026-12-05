@@ -106,7 +106,7 @@ The committed `release-aomctc` manifest points at the local AOM CTC A5/B2 Y4M
 streams through `${AOMCTC_ROOT}`. Use
 `make validate-release-aomctc AOMCTC_ROOT=/path/to/aomctc` for the recurring
 release crash/regression pass. The full checkpoint target is
-`make pre-release-validation AOMCTC_ROOT=/path/to/aomctc`. Release targets read
+`make pre-release-checkpoint AOMCTC_ROOT=/path/to/aomctc`. Release targets read
 source files directly when possible and clean generated raw source copies before
 the script exits.
 The `release-six-vectors-full` set uses direct AOM CTC Y4M input only for the

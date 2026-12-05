@@ -30,6 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 VVC_FAST_SEARCH_LEVELS = ("off", "conservative", "moderate", "aggressive", "lossless-speed")
 
 DEFAULT_SET = "local-aomctc-b2-scc-1080p-lossless-50f"
+SIX_STREAM_SET = "release-six-vectors-full"
 DEFAULT_VECTOR_DIR = REPO_ROOT / "verification" / "generated" / "test_vectors"
 DEFAULT_OUT_DIR = REPO_ROOT / "verification" / "generated" / "encode_matrix"
 PSNR_ALL_RE = re.compile(r"\bpsnr_all=(inf|[-+]?[0-9]*\.?[0-9]+)")
@@ -102,8 +103,10 @@ def main() -> int:
         action="store_true",
         help="measure exact sequence SSE and PSNR after timing; requires --write-recon and filter-free file input",
     )
-    parser.add_argument("--reference-mode", choices=("off", "auto", "required"), default="off",
+    parser.add_argument("--reference-mode", choices=("off", "auto", "required"),
                         help="validate each encoded stream against an external decoder")
+    parser.add_argument("--six-stream-gate", action="store_true",
+                        help="require the canonical full six-stream AV2/VVC QP24 functional matrix")
     parser.add_argument(
         "--baseline-json",
         type=Path,
@@ -131,6 +134,22 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.six_stream_gate:
+        if (args.set != SIX_STREAM_SET or args.codec or args.mode or args.frames or args.limit
+                or args.rerender_json or not args.direct_source_files or args.fail_on_regress
+                or args.baseline_json
+                or args.av2_stats_dir or args.vvc_stats_dir
+                or (args.av2_gop, args.vvc_gop) != (-1, -1)
+                or (args.av2_lossy_qp, args.vvc_lossy_qp) != (24, 24)
+                or args.vvc_fast_search != "lossless-speed"
+                or args.reference_mode not in (None, "required")):
+            parser.error("--six-stream-gate requires the complete release-six-vectors-full set, "
+                         "GOP -1, QP24, lossless-speed and required stock without selection or diagnostic overrides")
+        args.reference_mode = "required"
+        args.write_recon = args.pooled_psnr = True
+    else:
+        args.reference_mode = args.reference_mode or "off"
+
     if args.rerender_json is not None:
         if args.pooled_psnr:
             parser.error("--pooled-psnr needs source and reconstruction, not --rerender-json")
@@ -156,20 +175,35 @@ def main() -> int:
     run_name = args.run_name or time.strftime("%Y%m%d-%H%M%S")
     run_dir = (args.out_dir / run_name).resolve()
     log_dir = run_dir / "logs"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    log_dir.mkdir(parents=True, exist_ok=True)
-
+    gate_pins = {}
+    if args.six_stream_gate:
+        canonical = generate_test_vectors.DEFAULT_SET_DIR / f"{SIX_STREAM_SET}.csv"
+        if not canonical.is_file():
+            parser.error("--six-stream-gate requires the canonical six-original manifest")
+        gate_pins = {str(path): sha256_file(path) for path in (canonical, args.ff)}
     vector_set = load_vector_set(args.set, args.set_dir)
     baseline = load_baseline(args.baseline_json)
     results: list[dict[str, Any]] = []
     skipped = 0
-    cases = [
-        (codec, mode, vector)
-        for codec in codecs
-        for mode in modes
-        for vector in vector_set.vectors
-        if vector_enabled_for_codec(vector, codec) and mode_supported(vector, codec, mode)
-    ]
+    cases = matrix_cases(vector_set.vectors, codecs, modes)
+    if args.six_stream_gate:
+        from qualified_campaign import SCREEN
+
+        shapes = {vector.name: (vector.width, vector.height, vector.frames, vector.fmt,
+                                source_fps_value(vector.fps)) for vector in vector_set.vectors}
+        if (vector_set.manifest.resolve() != canonical.resolve() or shapes != SCREEN
+                or len(vector_set.vectors) != len(SCREEN) or len(cases) != 24
+                or any(vector.source_path is None or vector.filters
+                       or vector.pattern not in ("source_file", "source_y4m_convert")
+                       for vector in vector_set.vectors)):
+            parser.error("--six-stream-gate requires the canonical six-original manifest and all 24 conditions")
+        if sha256_file(canonical) != gate_pins[str(canonical)]:
+            raise SystemExit("six-stream manifest changed during preflight")
+        if any((args.out_dir / f"{run_name}{suffix}").exists() for suffix in (".json", ".md")):
+            parser.error("--six-stream-gate requires a fresh output name")
+    run_dir.mkdir(parents=True, exist_ok=not args.six_stream_gate)
+    log_dir.mkdir(parents=True, exist_ok=True)
+
     if args.limit:
         cases = cases[: args.limit]
     if args.pooled_psnr:
@@ -221,7 +255,8 @@ def main() -> int:
     report = {
         "set": args.set,
         "run_name": run_name,
-        "timing_scope": "framefinery.matrix.cli-wall/v1",
+        "timing_scope": ("framefinery.matrix.cli-wall-no-psnr/v1" if args.six_stream_gate
+                         else "framefinery.matrix.cli-wall/v1"),
         "ff": str(args.ff),
         "av2_gop": args.av2_gop,
         "vvc_gop": args.vvc_gop,
@@ -238,6 +273,16 @@ def main() -> int:
         "skipped": skipped,
         "results": results,
     }
+    if args.six_stream_gate:
+        validate_matrix_rows(results, cases, required_reference=True)
+        source_pins: dict[str, str] = {}
+        for row in results:
+            source_sha = row["pooled_psnr"]["source_samples_sha256"]
+            if source_pins.setdefault(row["vector"], source_sha) != source_sha:
+                raise SystemExit(f"six-stream source samples differ across conditions: {row['vector']}")
+        if any(sha256_file(Path(path)) != pin for path, pin in gate_pins.items()):
+            raise SystemExit("six-stream manifest or encoder changed during the run")
+        report["six_stream_gate"] = {"inputs_sha256": gate_pins}
     write_report_files(report, args.out_dir, skipped)
     if skipped:
         print(f"skipped {skipped} unsupported codec/vector/mode combination(s)")
@@ -246,6 +291,8 @@ def main() -> int:
 
 def rerender_report(args: argparse.Namespace) -> int:
     report = json.loads(args.rerender_json.read_text())
+    if "six_stream_gate" in report:
+        raise SystemExit("strict six-stream receipts require live validation")
     report["run_name"] = args.run_name or report.get("run_name") or args.rerender_json.stem
     report.setdefault("set", DEFAULT_SET)
     report.setdefault("av2_gop", args.av2_gop)
@@ -296,6 +343,27 @@ def load_vector_set(set_name: str, set_dir: Path) -> generate_test_vectors.TestV
     return sets[set_name]
 
 
+def matrix_cases(vectors, codecs, modes):
+    return [(codec, mode, vector) for codec in codecs for mode in modes for vector in vectors
+            if vector_enabled_for_codec(vector, codec) and mode_supported(vector, codec, mode)]
+
+
+def validate_matrix_rows(results, cases, *, required_reference):
+    keys = ("codec", "mode_key", "vector", "filename", "format", "width", "height", "frames")
+    expected = [(codec, mode, vector.name, vector.filename, vector.fmt, vector.width, vector.height, vector.frames)
+                for codec, mode, vector in cases]
+    if ([tuple(row[key] for key in keys) for row in results] != expected
+            or any(type(row["bytes"]) is not int or row["bytes"] <= 0 for row in results)):
+        raise ValueError("six-vector matrix lacks exact nonempty coverage")
+    for row in results:
+        for field in ("bitstream_sha256", "recon_sha256"):
+            if re.fullmatch(r"[0-9a-f]{64}", row.get(field, "")) is None:
+                raise ValueError(f"six-vector matrix row lacks {field}: {row['vector']}")
+        if required_reference and (row.get("reference_status") != "PASS"
+                                   or row.get("reference_sha256") != row["recon_sha256"]):
+            raise ValueError(f"six-vector matrix row lacks matching required reference: {row['vector']}")
+
+
 def vector_enabled_for_codec(vector: generate_test_vectors.TestVector, codec: str) -> bool:
     return vector.codecs is None or codec.lower() in vector.codecs
 
@@ -335,6 +403,7 @@ def run_case(
     args: argparse.Namespace,
     generated_source_cache: dict[tuple[Any, ...], Path],
 ) -> dict[str, Any]:
+    strict_six_stream = getattr(args, "six_stream_gate", False)
     if args.frames is not None and args.frames != vector.frames:
         vector = replace(vector, frames=args.frames)
     use_source_filter = should_use_source_filter(vector)
@@ -346,6 +415,10 @@ def run_case(
             args,
             generated_source_cache,
         )
+    source_before = source_path.stat() if strict_six_stream else None
+    if (source_before is not None and source_path.suffix.lower() != ".y4m"
+            and source_before.st_size != generate_test_vectors.raw_frame_len(vector) * vector.frames):
+        raise SystemExit(f"six-stream raw source size differs from the requested interval: {vector.filename}")
     case_dir = run_dir / codec / mode
     case_dir.mkdir(parents=True, exist_ok=True)
     stem = Path(vector.filename).stem
@@ -381,7 +454,9 @@ def run_case(
     if vector.fps is not None:
         command.extend(["--fps", vector.fps])
     append_vector_filters(command, vector)
-    command.extend(["--encode", f"{codec}:{output}", "--psnr"])
+    command.extend(["--encode", f"{codec}:{output}"])
+    if not strict_six_stream:
+        command.append("--psnr")
     if args.write_recon:
         command.extend(["--recon", str(recon)])
     settings: list[str] = []
@@ -424,6 +499,15 @@ def run_case(
         raise SystemExit(
             f"encode failed for {codec} {mode} {vector.filename}; see {relpath(log)}"
         )
+    if source_before is not None:
+        actual, preset = run_validation_set.encoder_settings(process.stdout, vector.name)
+        expected = {"lossless": str(mode == "lossless").lower(), "gop": "-1",
+                    "qp": "default" if mode == "lossless" else "24"}
+        if codec == "vvc":
+            expected.update({"fast-search": "lossless-speed", "profile": "auto"})
+        if actual != expected or preset != "default":
+            raise SystemExit(f"six-stream effective settings differ for {codec} {mode} {vector.name}; "
+                             f"see {relpath(log)}")
     require_non_empty(output, "bitstream", vector.filename, log)
     reference_status = None
     if args.write_recon:
@@ -451,8 +535,8 @@ def run_case(
             args.reference_mode == "required" and reference_status[0] != "PASS"
         ):
             raise SystemExit(f"matrix reference validation failed: {reference_status}; see {relpath(log)}")
-    psnr_all_mean = mean_psnr_all(process.stdout)
-    if psnr_all_mean is None:
+    psnr_all_mean = None if strict_six_stream else mean_psnr_all(process.stdout)
+    if not strict_six_stream and psnr_all_mean is None:
         raise SystemExit(
             f"encoder did not emit PSNR for {codec} {mode} {vector.filename}; see {relpath(log)}"
         )
@@ -498,6 +582,14 @@ def run_case(
             raise SystemExit(f"pooled PSNR failed for {vector.filename}: {error}; see {relpath(log)}") from error
         if result["pooled_psnr"]["reconstruction_sha256"] != recon_sha256:
             raise SystemExit(f"reconstruction changed during pooled PSNR: {vector.filename}")
+    if source_before is not None:
+        source_after = source_path.stat()
+        identity = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+        if any(getattr(source_after, key) != getattr(source_before, key) for key in identity):
+            raise SystemExit(f"six-stream source changed: {vector.name}")
+        if mode == "lossless" and result["pooled_psnr"]["source_samples_sha256"] != recon_sha256:
+            raise SystemExit(f"six-stream lossless source and reconstruction differ: {vector.name}")
+        result.update(source_path=str(source_path.resolve()), effective_settings=actual, preset=preset)
     if av2_stats_path is not None:
         require_non_empty(av2_stats_path, "AV2 stats", vector.filename, log)
         result["av2_stats"] = str(relpath(av2_stats_path))
@@ -819,6 +911,12 @@ def markdown_report(report: dict[str, Any], skipped: int) -> str:
         lines.extend([
             "- Timing: CLI wall seconds and derived FPS, including process setup, CLI I/O and CLI PSNR.",
             "  Vector preparation and post-run reference decode, pooled PSNR and reporting occur outside this interval.",
+            "",
+        ])
+    if report.get("timing_scope") == "framefinery.matrix.cli-wall-no-psnr/v1":
+        lines.extend([
+            "- Timing: CLI wall seconds and derived FPS with reconstruction output and no CLI PSNR.",
+            "  Vector preparation precedes that command. Stock decoding, pooled PSNR and reporting follow it.",
             "",
         ])
     lines.extend(tradeoff_scale_rows(report["results"]))

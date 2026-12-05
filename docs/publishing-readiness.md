@@ -265,10 +265,12 @@ make validate-release-aomctc \
 
 For the full pre-release checkpoint, including full-length predictive streams,
 geometry sweep, unusual geometry, `regression`, `multictu-regression`, AOM CTC
-A5/B2, and the six-vector scoreboard, run:
+A5/B2, and the six-vector scoreboard, run the combined command. It also
+requires the separate full-length lossless and QP24 matrix for both codecs
+with stock decoders.
 
 ```sh
-make pre-release-validation \
+make pre-release-checkpoint \
   AOMCTC_ROOT=/path/to/aomctc
 ```
 

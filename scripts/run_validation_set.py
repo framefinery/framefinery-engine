@@ -587,17 +587,13 @@ def run_command(
 
         if identity(before) != identity(after):
             raise ValueError(f"AOM source changed: {vector.name}")
-        settings_lines = [line.split(" settings=", 1)[1].split(" preset=", 1)[0]
-                          for line in process.stdout.splitlines()
-                          if line.startswith("encoder: ") and " settings=" in line]
-        if len(settings_lines) != 1:
-            raise ValueError(f"missing exact AOM encoder settings: {vector.name}")
+        settings, _ = encoder_settings(process.stdout, vector.name)
         if reference_status is None or reference_status[0] != "PASS" or reference_recon_result is None:
             raise ValueError(f"missing full AOM stock decode: {vector.name}")
         aom_case = dict(name=vector.name, width=vector.width, height=vector.height,
                         format=vector.fmt, fps=vector.fps, frames=vector.frames,
                         source_sha256=source_sha, source_bytes=before.st_size,
-                        effective_settings=dict(item.split("=", 1) for item in settings_lines[0].split(",")),
+                        effective_settings=settings,
                         encoded_bytes=size, encoded_sha256=sha256_file(output),
                         recon_sha256=recon_sha, recon_bytes=recon.stat().st_size,
                         reference_status=reference_status[0], reference_sha256=reference_sha,
@@ -619,6 +615,19 @@ def run_command(
     )
     cleanup_success_artifacts(args, output, recon, reference_recon_result)
     return result
+
+
+def encoder_settings(output: str, name: str) -> tuple[dict[str, str], str]:
+    lines = [line.split(" settings=", 1)[1] for line in output.splitlines()
+             if line.startswith("encoder: ") and " settings=" in line]
+    if len(lines) != 1:
+        raise ValueError(f"missing exact encoder settings: {name}")
+    settings, _, preset = lines[0].partition(" preset=")
+    pairs = [item.split("=", 1) for item in settings.split(",")]
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError(f"duplicate encoder settings: {name}")
+    return values, preset
 
 
 def pixel_transforms(vector: generate_test_vectors.TestVector) -> tuple[PixelTransform, ...]:

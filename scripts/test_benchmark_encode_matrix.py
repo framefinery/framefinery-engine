@@ -6,8 +6,13 @@ from __future__ import annotations
 import contextlib
 from dataclasses import replace
 import io
+import json
 import math
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -16,6 +21,7 @@ from unittest.mock import patch
 import benchmark_encode_matrix
 import generate_test_vectors
 import run_validation_set
+import qualified_campaign
 
 
 class BenchmarkEncodeMatrixTests(unittest.TestCase):
@@ -181,6 +187,138 @@ class MatrixReferenceSourceTests(unittest.TestCase):
         generated = replace(self.vector, pattern="gradient", source_path=None)
         frame = run_validation_set.source_filter_pattern_frame(generated, 0)
         self.case(generated, bytes(frame[i] for i in (2, 3, 6, 7, 9, 11)), (2, 2))
+
+
+class SixStreamGateTests(unittest.TestCase):
+    def setUp(self):
+        storage = TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.root = Path(storage.name)
+        self.out = self.root / "result"
+        self.manifest = self.root / f"{benchmark_encode_matrix.SIX_STREAM_SET}.csv"
+        self.shapes = {f"fixture_{i}": (2, 2, 1, "yuv420p8", 30) for i in range(6)}
+        self.lines = ["name,width,height,frames,format,pattern,fps,lossless,codecs,path"]
+        for i, name in enumerate(self.shapes):
+            source = self.root / f"{name}.yuv"
+            source.write_bytes(bytes((i,)) * 6)
+            self.lines.append(f"{name},2,2,1,yuv420p8,source_file,30,true,av2|vvc,{source}")
+        self.manifest.write_text("\n".join(self.lines) + "\n")
+        codec = self.executable("codec", '''
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[0] == "encode" and "--psnr" not in args
+codec, encoded = args[args.index("--encode")+1].split(":", 1)
+raw = Path(args[1]).read_bytes()
+lossless = "lossless" in args
+if not lossless:
+    raw = bytes((raw[0]+1,)) + raw[1:]
+Path(encoded).write_bytes(raw)
+Path(args[args.index("--recon")+1]).write_bytes(raw)
+qp = "default" if lossless else "19" if codec == "vvc" and os.getenv("FIXTURE_WRONG_QP") else "24"
+settings = f"lossless={str(lossless).lower()},gop=-1,qp={qp}"
+if codec == "vvc":
+    settings += ",fast-search=lossless-speed,profile=auto"
+print(f"encoder: codec={codec} settings={settings} preset=default")
+''')
+        decoder = self.executable("decoder", '''
+import os, sys
+from pathlib import Path
+if os.getenv("FIXTURE_BAD_STOCK"):
+    raise SystemExit(1)
+args = sys.argv[1:]
+source = args[args.index("-b")+1] if "-b" in args else args[-1]
+Path(args[args.index("-o")+1]).write_bytes(Path(source).read_bytes())
+''')
+        self.args = [benchmark_encode_matrix.SIX_STREAM_SET, "--six-stream-gate", "--ff", str(codec),
+                     "--out-dir", str(self.out), "--set-dir", str(self.root), "--run-name", "test",
+                     "--cleanup-recon", "--cleanup-output"]
+        self.enterContext(patch.object(qualified_campaign, "SCREEN", self.shapes))
+        self.enterContext(patch.object(benchmark_encode_matrix.generate_test_vectors, "DEFAULT_SET_DIR", self.root))
+        self.enterContext(patch.dict(os.environ, {"FRAMEFINERY_AV2_DECODER": str(decoder),
+                                                 "FRAMEFINERY_VTM_DECODER": str(decoder)}))
+
+    def executable(self, name, source):
+        path = self.root / name
+        path.write_text(f"#!{sys.executable}\n{source.lstrip()}")
+        path.chmod(0o700)
+        return path
+
+    def command(self, *extra):
+        with (patch.object(sys, "argv", ["benchmark_encode_matrix.py", *self.args, *extra]),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            return benchmark_encode_matrix.main()
+
+    def test_strict_command_runs_all_24_conditions_with_required_reference(self):
+        self.assertEqual(self.command(), 0)
+        receipt = json.loads((self.out / "test.json").read_text())
+        self.assertEqual(receipt["reference_mode"], "required")
+        self.assertEqual(receipt["timing_scope"], "framefinery.matrix.cli-wall-no-psnr/v1")
+        self.assertIn("reconstruction output and no CLI PSNR", (self.out / "test.md").read_text())
+        self.assertEqual(len(receipt["results"]), 24)
+        self.assertEqual(set(receipt["decoders"]), {"av2", "vvc"})
+        self.assertIn(str(self.manifest), receipt["six_stream_gate"]["inputs_sha256"])
+        for row in receipt["results"]:
+            lossless = row["mode_key"] == "lossless"
+            self.assertEqual(row["effective_settings"]["qp"], "default" if lossless else "24")
+            self.assertEqual(row["reference_sha256"], row["recon_sha256"])
+            self.assertEqual(row["pooled_psnr"]["all"]["sse"], 0 if lossless else 1)
+            self.assertEqual(row["pooled_psnr"]["all"]["samples"], 6)
+        with self.assertRaisesRegex(SystemExit, "strict six-stream receipts require live validation"):
+            benchmark_encode_matrix.rerender_report(SimpleNamespace(rerender_json=self.out / "test.json"))
+
+    def test_rejects_missing_or_shadowed_originals_before_execution(self):
+        self.manifest.write_text("\n".join(self.lines[:-1]) + "\n")
+        with self.assertRaises(SystemExit):
+            self.command()
+        self.manifest.write_text("\n".join(self.lines) + "\n")
+        local = self.root / "local"
+        local.mkdir()
+        shutil.copyfile(self.manifest, local / self.manifest.name)
+        with self.assertRaises(SystemExit):
+            self.command()
+        self.assertFalse(self.out.exists())
+
+    def test_rejects_wrong_requested_or_effective_mode_and_missing_stock(self):
+        for flags in (("--codec", "av2"), ("--vvc-lossy-qp", "19"), ("--frames", "1"),
+                      ("--rerender-json", "previous.json"), ("--reference-mode", "off")):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit):
+                self.command(*flags)
+        self.assertFalse(self.out.exists())
+        with patch.dict(os.environ, {"FIXTURE_WRONG_QP": "1"}):
+            with self.assertRaisesRegex(SystemExit, "effective settings differ for vvc lossy"):
+                self.command()
+        self.assertFalse((self.out / "test.json").exists())
+        with patch.dict(os.environ, {"FIXTURE_BAD_STOCK": "1"}):
+            with self.assertRaisesRegex(SystemExit, "matrix reference validation failed"):
+                self.command("--run-name", "stock-failure")
+        self.assertFalse((self.out / "stock-failure.json").exists())
+
+    @unittest.skipUnless(shutil.which("make"), "GNU Make is unavailable")
+    def test_composite_runs_prerelease_then_strict_and_stops_on_failure(self):
+        calls = self.root / "calls"
+        wrapper = self.executable("call_recorder", '''
+import os, sys
+from pathlib import Path
+target = Path(os.environ["FIXTURE_CALLS"])
+with target.open("a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+if os.getenv("FIXTURE_FAIL_PRERELEASE") and "prerelease_validation.py" in sys.argv[1]:
+    raise SystemExit(9)
+''')
+        args = ["make", "-o", "build", "-j8", "pre-release-checkpoint",
+                f"AOMCTC_ROOT={self.root}", f"PYTHON={wrapper}"]
+        env = os.environ | {"FIXTURE_CALLS": str(calls)}
+        root = benchmark_encode_matrix.REPO_ROOT
+        subprocess.run(args, cwd=root, env=env, check=True, capture_output=True)
+        prerelease, strict = calls.read_text().splitlines()
+        self.assertIn("scripts/prerelease_validation.py", prerelease)
+        self.assertIn("--vvc-lossy-qp 19", prerelease)
+        self.assertIn("scripts/benchmark_encode_matrix.py release-six-vectors-full --six-stream-gate", strict)
+        calls.unlink()
+        failure = subprocess.run(args, cwd=root, env=env | {"FIXTURE_FAIL_PRERELEASE": "1"}, capture_output=True)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertEqual(len(calls.read_text().splitlines()), 1)
 
 
 if __name__ == "__main__":
